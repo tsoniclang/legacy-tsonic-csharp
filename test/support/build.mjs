@@ -1,5 +1,6 @@
+import { inspectOutput } from "../architecture/managed.mjs";
 import { direct } from "./direct.mjs";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join, resolve } from "node:path";
 import { application } from "./project.mjs";
@@ -11,11 +12,21 @@ const profile = out => [...out.runtime].sort().join("/") + (out.files.some(f=>f.
 
 // Share only identical runtime closures. Each case has a child namespace.
 // Rewrite generated declarations and qualifications, never source literals.
-function scoped(text,space) {
-    return text.replace(/^namespace Tsonic.Generated;/m,"namespace "+space+";");
+function scoped(text,space,local=space,sites=false) {
+    const scopes = /"(?:[^"\\]|\\.)*"|(?:namespace |global::)Tsonic\.(Runtime|Generated)\b/g;
+    return text.replace(scopes,(token,kind,position)=>{
+        if (!kind) return token;
+        const prefix = token.startsWith("namespace ") ? "namespace " : "global::";
+        const rest = text.slice(position+token.length);
+        if (kind==="Generated") return prefix+local;
+        if ((sites && prefix==="namespace ") || rest.startsWith(".M0.SiteBase")) return prefix+local;
+        return prefix+space;
+    });
 }
 
-function stage(cwd,row,space) {
+// Relocate the generated site ranges for the common fault runtime.
+function stage(cwd,row,group) {
+    const space = group.space;
     const local = space+".C"+row.id;
     const published = "Cases.C"+row.id;
     const owner = name => name.replace(/^Tsonic\.Exports\./,published+".");
@@ -23,20 +34,28 @@ function stage(cwd,row,space) {
     const folder = join(cwd,"C"+row.id);
     mkdirSync(folder);
     for (const file of out.files) {
+        inspectOutput(file.path,file.text);
         if (file.path==="generated/Messages.cs") continue;
         if (!/^generated\/\w+\.cs$/.test(file.path)) throw Error(file.path);
-        let source = scoped(file.text,local);
+        const sites = /^generated\/Sites(?:_\d+)?\.cs$/.test(file.path);
+        let source = scoped(file.text,space,local,sites);
+        source = source.replace(/^    internal const uint SiteBase = ([^;]+);$/m, (_,base) => {
+            const prior = group.tables.at(-1);
+            group.tables.push("global::" + local + ".M0");
+            const value = prior ? prior + ".SiteBase + " + prior + ".SiteCount" : base;
+            return "    internal const uint SiteBase = " + value + ";";
+        });
         if (file.path==="generated/Exports.cs") {
             source=source.replace(/^namespace Tsonic\.Exports\./m,"namespace "+published+".")
-                .replace("using global::Tsonic.Generated;","using global::"+space+";\nusing global::"+local+";")
-                .replace("global::Tsonic.Generated.Host.Run(","global::"+space+".Host.Run(");
+                .replace(/"(?:[^"\\]|\\.)*"|global::Tsonic\.Exports\./g, token =>
+                    token.startsWith('"') ? token : "global::"+published+".");
         }
         writeFileSync(join(folder,file.path.slice(10)),source);
     }
     if (out.files.some(file => file.text.includes("@CaseProvider.")))
-        writeFileSync(join(folder,"CaseProvider.cs"), scoped(provider,local));
+        writeFileSync(join(folder,"CaseProvider.cs"), scoped(provider,space,local));
     const inputs = row.calls.map(call=>{
-        const entries=out.exports.filter(e=>e.name===call.call);
+        const entries=out.exports.filter(e=>e.name===call.call && (call.instance===undefined || e.instance===call.instance));
         if(entries.length!==1) throw Error("Ambiguous entry "+row.name);
         return {owner:owner(entries[0].owner),name:entries[0].method,args:call.with??[]};
     });
@@ -51,20 +70,31 @@ function runtimeFiles(cwd,out,space) {
     for(const path of new Set(out.runtime)){
         if(!/^[\w./-]+\.cs$/.test(path)||path.includes("..")||path.startsWith("/")) throw Error(path);
         const source=readFileSync(join(runtime,path),"utf8");
-        const code=path.startsWith("reader/") ?
-            source.replace(/^(namespace |using global::| +var reason = global::)Tsonic\.Generated/gm,"$1"+space) :
-            scoped(source,space);
-        writeFileSync(join(folder,path.replaceAll("/","_")),"using Generated = global::"+space+";\n"+code);
+        const code=scoped(source,space);
+        const lookup = path === "Fault.cs" ? "using M0 = global::" + space + ".BatchSites;\n" : "";
+        writeFileSync(join(folder,path.replaceAll("/","_")),lookup+code);
     }
     const messages=out.files.find(f=>f.path==="generated/Messages.cs");
     if(messages)writeFileSync(join(folder,"Messages.cs"),scoped(messages.text,space));
+}
+
+function batchSites(cwd,{space,tables}) {
+    if (!tables.length && !existsSync(join(cwd,space,"Fault.cs"))) return;
+    const lines = ["namespace "+space+";", "internal static class BatchSites {",
+        "    internal static Fault.Site CheckSite(uint id) {"];
+    for (const name of tables)
+        lines.push(`        if (id < ${name}.SiteBase + ${name}.SiteCount) return ${name}.CheckSite(id);`);
+    lines.push("        throw new global::System.InvalidOperationException();", "    }", "}");
+    writeFileSync(join(cwd,space,"BatchSites.cs"),lines.join("\n"));
 }
 
 function execute(cwd,args,seconds,command="dotnet") {
     const result=spawnSync(command,args,{cwd,encoding:"utf8",timeout:seconds*1000,maxBuffer:48*1024*1024});
     const log=(result.stdout??"")+(result.stderr??"")+(result.error?.message??"");
     writeFileSync(join(cwd,["build","publish"].includes(args[0])?"build.log":"run.log"),log);
-    return result.status===0?null:log||"exit "+result.status;
+    if(result.status===0 && !result.error)return null;
+    const reason=result.signal ? "signal "+result.signal : result.status===null ? "could not run" : "exit "+result.status;
+    return reason+"\n"+log;
 }
 
 function batch(rows,results,generated) {
@@ -77,12 +107,14 @@ function batch(rows,results,generated) {
         const key=profile(row.output);
         if(!profiles.has(key)){
             const space="R"+profiles.size;
-            profiles.set(key,space);
+            profiles.set(key,{space,tables:[]});
             runtimeFiles(cwd,row.output,space);
         }
-        row.space=profiles.get(key);
-        programs.push(stage(cwd,row,row.space));
+        const group=profiles.get(key);
+        row.space=group.space;
+        programs.push(stage(cwd,row,group));
     }
+    for (const group of profiles.values()) batchSites(cwd,group);
     writeFileSync(join(cwd,"Caller.cs"),generated ? direct(programs) : readFileSync(caller));
     writeFileSync(join(cwd,"cases.json"),JSON.stringify(rows.map(({id,name,space})=>({id,name,space}))));
     const log=aot ? execute(cwd,["publish","Example.csproj","-c","Release","-m:1","-o","native",
@@ -111,10 +143,16 @@ function batch(rows,results,generated) {
         const args=todo.map(row=>"C"+row.id);
         const error=aot ? execute(cwd,args,180,join(cwd,"native/Example"))
             : execute(cwd,["bin/Debug/net11.0/Example.dll",...args],generated ? 180 : 60);
+        // The process can fail after writing its final answer. Keep the
+        // observations for diagnosis, but fail that invocation independently.
+        const failure=error===null ? undefined : args.join(",")+": "+error.slice(0,500);
         while(todo.length){
             const row=todo.shift();
-            try{results.set(row.id,{cwd,answers:JSON.parse(readFileSync(join(cwd,"C"+row.id,"answers.json"),"utf8"))});}
-            catch{results.set(row.id,{cwd,error:error?.slice(0,500)??"missing answers"});break;}
+            try{
+                const answers=JSON.parse(readFileSync(join(cwd,"C"+row.id,"answers.json"),"utf8"));
+                results.set(row.id,{cwd,answers,error:failure});
+            }
+            catch{results.set(row.id,{cwd,error:failure??"missing answers"});break;}
         }
     }
 }

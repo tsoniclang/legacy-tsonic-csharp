@@ -1,152 +1,151 @@
 #nullable enable
 using System;
-using System.Runtime.CompilerServices;
 
-namespace Tsonic.Generated;
+namespace Tsonic.Runtime;
 
-internal struct V0<T> where T : unmanaged { }
-
-// Storage is the only field. The same bytes cross a generic supplier
-// boundary by value. A zero extent has a marker and no addressable lane.
-internal struct Fixed<T, Storage> : StoredValue<Fixed<T, Storage>>
-    where T : unmanaged where Storage : unmanaged
+// A projection takes the caller's row. No instance method can return
+// a byref into a defensive copy of a struct receiver.
+internal interface Extent<T,S> where S : struct, Extent<T,S>
 {
-    internal Storage Data;
-    // A nonempty carrier consists only of contiguous T lanes.
-    internal static uint Length => typeof(Storage) == typeof(V0<T>) ? 0U : (uint)(Unsafe.SizeOf<Storage>() / Unsafe.SizeOf<T>());
+    static abstract uint Length { get; }
+    static abstract Span<T> Write(ref S source);
+    static abstract ReadOnlySpan<T> Read(in S source);
+}
 
-    internal static Fixed<T, Storage> Create(uint size)
+internal struct V0<T> : Extent<T,V0<T>>
+{
+    public static uint Length => 0;
+    public static Span<T> Write(ref V0<T> source) => default;
+    public static ReadOnlySpan<T> Read(in V0<T> source) => default;
+    internal readonly ref T this[int index] => throw new IndexOutOfRangeException();
+}
+
+internal struct Fixed<T,S> : StoredValue<Fixed<T,S>>
+    where S : struct, Extent<T,S>
+{
+    internal S Data;
+    internal static uint Length => S.Length;
+
+    internal static Fixed<T,S> Create(uint size)
     {
         if (size != Length) throw new InvalidOperationException("Incorrect fixed extent");
         return default;
     }
 
-    internal static Fixed<T, Storage> Filled(uint size, T seed)
+    internal static Fixed<T,S> Filled(uint size, T seed)
     {
         var value = Create(size);
-        value.Part().Span().Fill(seed);
+        S.Write(ref value.Data).Fill(seed);
         return value;
     }
 
-    internal Fixed<T, Storage> Initial(uint index, T value)
+    internal Fixed<T,S> Initial(uint index, T value)
     {
-        At(index) = value;
+        S.Write(ref Data)[(int)index] = value;
         return this;
     }
 
     internal readonly uint Count() => Length;
-    // The verified extent covers the inline lanes. The view cannot outlive this carrier.
-    internal readonly Slice<T> Part() { unsafe { return new((T*)Unsafe.AsPointer(in Data), Length); } }
-    internal readonly Slice<T> Part(uint first) => Part().Part(first);
-    internal readonly Slice<T> Part(uint first, uint end) => Part().Part(first, end);
-    internal readonly void Exchange(uint first, uint second) => Part().Exchange(first, second);
-    // The verifier or At proved the lane lies within the inline carrier.
-    internal readonly ref T Element(uint index) => ref Unsafe.Add(ref Unsafe.As<Storage,T>(ref Unsafe.AsRef(in Data)), (nint)index);
-
-    internal readonly ref T At(uint index)
-    {
-        Bounds.Below(index, Length);
-        return ref Element(index);
-    }
+    internal void Exchange(uint first, uint second, uint site) => S.Write(ref Data).Exchange(first, second, site);
 
     internal T TakeAt(uint index)
     {
-        ref T slot = ref At(index);
+        ref T slot = ref S.Write(ref Data)[(int)index];
         T value = slot;
-        slot = default;
+        slot = default!;
         return value;
     }
 
-    internal static Fixed<T, Storage> From(Storage data) => new() { Data = data };
+    internal static Fixed<T,S> From(S data) => new() { Data = data };
     internal void FinishUnpack() => this = default;
     internal readonly void EndRange(uint first, uint end) { }
-    internal readonly Fixed<T, Storage> Copy() => this;
-    public static Fixed<T, Storage> Duplicate(Fixed<T, Storage> source) => source;
-    public static void Release(ref Fixed<T, Storage> source) => source.End();
+    internal readonly Fixed<T,S> Copy() => this;
+    public static Fixed<T,S> Duplicate(Fixed<T,S> source) => source;
+    public static void Release(ref Fixed<T,S> source) => source = default;
     internal void End() => this = default;
-    internal void Set(Fixed<T, Storage> next) => this = next;
-    internal Fixed<T, Storage> Take()
+    internal void Set(Fixed<T,S> next) => this = next;
+    internal Fixed<T,S> Take()
     {
         var result = this;
         this = default;
         return result;
     }
 
-    internal readonly T[] Export() => Part().ReadOnlySpan().ToArray();
-    internal static Fixed<T, Storage>? ImportOptional(T[]? source) =>
+    internal readonly T[] Export() => S.Read(in Data).ToArray();
+    internal static Fixed<T,S>? ImportOptional(T[]? source) =>
         source is null ? null : Import(source);
 
-    internal static Fixed<T, Storage> Import(T[] source)
+    internal static Fixed<T,S> Import(T[] source)
     {
         ArgumentNullException.ThrowIfNull(source);
         var result = Create((uint)source.Length);
-        source.AsSpan().CopyTo(result.Part().Span());
+        source.AsSpan().CopyTo(S.Write(ref result.Data));
         return result;
     }
 }
 
-// Only a live owner may invoke an element policy. No element is live in
-// a default slot, after a Take or after a completed unpack.
-internal struct OwnedFixed<T, S, Policy> : StoredValue<OwnedFixed<T, S, Policy>>
-    where T : unmanaged where S : unmanaged where Policy : struct, Items<T>
+// The live prefix excludes both unfinished copies and detached elements.
+internal struct OwnedFixed<T,S,Policy> : StoredValue<OwnedFixed<T,S,Policy>>
+    where S : struct, Extent<T,S> where Policy : struct, Items<T>
 {
-    private Fixed<T, S> items;
-    private uint count;
-    internal readonly S Data => items.Data;
+    internal S Data;
+    internal uint Live;
 
-    internal static OwnedFixed<T, S, Policy> Create(uint size) =>
-        new() { items = Fixed<T, S>.Create(size), count = size };
+    internal static OwnedFixed<T,S,Policy> Create(uint size)
+    {
+        if (size != S.Length) throw new InvalidOperationException("Incorrect fixed extent");
+        return new() { Live = size };
+    }
 
-    internal static OwnedFixed<T, S, Policy> From(S storage) =>
-        new() { items = Fixed<T, S>.From(storage), count = Fixed<T, S>.Length };
+    internal static OwnedFixed<T,S,Policy> From(S storage) =>
+        new() { Data = storage, Live = S.Length };
 
-    internal static OwnedFixed<T, S, Policy> Filled(uint size, T seed)
+    internal static OwnedFixed<T,S,Policy> Filled(uint size, T seed)
     {
         var result = Create(size);
-        result.count = 0;
+        result.Live = 0;
         try
         {
-            while (result.count < size)
+            Span<T> target = S.Write(ref result.Data);
+            while (result.Live < size)
             {
-                result.Element(result.count) = Policy.Copy(seed);
-                ++result.count;
+                target[(int)result.Live] = Policy.Copy(seed);
+                ++result.Live;
             }
             return result.Take();
         }
         finally { result.End(); Policy.End(ref seed); }
     }
 
-    internal OwnedFixed<T, S, Policy> Initial(uint index, T value)
+    internal OwnedFixed<T,S,Policy> Initial(uint index, T value)
     {
-        Policy.End(ref At(index));
-        Element(index) = value;
+        ref T slot = ref S.Write(ref Data)[(int)index];
+        Policy.End(ref slot);
+        slot = value;
         return this;
     }
 
-    internal readonly uint Count() => count;
-    internal readonly Slice<T> Part() => items.Part(0, count);
-    internal readonly Slice<T> Part(uint first) => Part().Part(first);
-    internal readonly Slice<T> Part(uint first, uint end) => Part().Part(first, end);
-    internal readonly void Exchange(uint first, uint second) => Part().Exchange(first, second);
-    // The verifier or At proved the lane lies within the inline carrier.
-    internal readonly ref T Element(uint index) => ref items.Element(index);
-    internal readonly ref T At(uint index)
+    internal readonly uint Count() => Live;
+    internal void Exchange(uint first, uint second, uint site) => S.Write(ref Data).Exchange(first, second, site);
+
+    internal T TakeAt(uint index)
     {
-        Bounds.Below(index, count);
-        return ref items.Element(index);
+        ref T slot = ref S.Write(ref Data)[(int)index];
+        T value = slot;
+        slot = default!;
+        return value;
     }
 
-    internal T TakeAt(uint index) => items.TakeAt(index);
-    internal ref T DetachLast() => ref items.Element(--count);
     internal void FinishUnpack() => this = default;
 
     internal void EndRange(uint first, uint end)
     {
-        uint next = Math.Min(end, count);
+        uint next = Math.Min(end, Live);
+        Span<T> data = S.Write(ref Data);
         Fault? error = null;
         while (next > first)
         {
-            try { Policy.End(ref Element(--next)); }
+            try { Policy.End(ref data[(int)--next]); }
             catch (Fault failure) { error = failure; }
         }
         if (error != null) throw error;
@@ -154,37 +153,61 @@ internal struct OwnedFixed<T, S, Policy> : StoredValue<OwnedFixed<T, S, Policy>>
 
     internal void End()
     {
-        try { EndRange(0, count); }
+        try { EndRange(0, Live); }
         finally { this = default; }
     }
 
-    internal OwnedFixed<T, S, Policy> Take()
+    internal OwnedFixed<T,S,Policy> Take()
     {
         var result = this;
         this = default;
         return result;
     }
 
-    internal void Set(OwnedFixed<T, S, Policy> next)
+    internal void Set(OwnedFixed<T,S,Policy> next)
     {
-        End();
-        this = next;
+        try { End(); }
+        finally { this = next; }
     }
 
-    internal readonly OwnedFixed<T, S, Policy> Copy() => Duplicate(this);
-    public static void Release(ref OwnedFixed<T, S, Policy> source) => source.End();
-    public static OwnedFixed<T, S, Policy> Duplicate(OwnedFixed<T, S, Policy> source)
+    internal readonly OwnedFixed<T,S,Policy> Copy() => Duplicate(this);
+    public static void Release(ref OwnedFixed<T,S,Policy> source) => source.End();
+    public static OwnedFixed<T,S,Policy> Duplicate(OwnedFixed<T,S,Policy> source)
     {
-        OwnedFixed<T, S, Policy> result = default;
+        OwnedFixed<T,S,Policy> result = default;
         try
         {
-            while (result.count < source.count)
+            Span<T> target = S.Write(ref result.Data);
+            ReadOnlySpan<T> input = S.Read(in source.Data);
+            while (result.Live < source.Live)
             {
-                result.Element(result.count) = Policy.Copy(source.Element(result.count));
-                ++result.count;
+                int i = (int)result.Live;
+                target[i] = Policy.Copy(input[i]);
+                ++result.Live;
             }
             return result.Take();
         }
         finally { result.End(); }
     }
+}
+
+internal static class FixedViews
+{
+    internal static Span<T> Part<T,S>(this ref Fixed<T,S> value)
+        where S : struct, Extent<T,S> => S.Write(ref value.Data);
+
+    internal static ReadOnlySpan<T> ReadPart<T,S>(this in Fixed<T,S> value)
+        where S : struct, Extent<T,S> => S.Read(in value.Data);
+
+    internal static Span<T> Part<T,S,P>(this ref OwnedFixed<T,S,P> value)
+        where S : struct, Extent<T,S> where P : struct, Items<T> =>
+        S.Write(ref value.Data)[..(int)value.Live];
+
+    internal static ReadOnlySpan<T> ReadPart<T,S,P>(this in OwnedFixed<T,S,P> value)
+        where S : struct, Extent<T,S> where P : struct, Items<T> =>
+        S.Read(in value.Data)[..(int)value.Live];
+
+    internal static ref T DetachLast<T,S,P>(this ref OwnedFixed<T,S,P> value)
+        where S : struct, Extent<T,S> where P : struct, Items<T> =>
+        ref S.Write(ref value.Data)[(int)--value.Live];
 }

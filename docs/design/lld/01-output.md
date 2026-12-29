@@ -1,18 +1,21 @@
 # 1. Output
 
+[Part 1a](01a-managed-forms.md) gives the local forms. [Part 8](08-tests.md#managed-output-checks) points to the source cases in the owning chapters.
+
 ## 1. Directory structure
 
-Directories appear with their first files. The architecture test checks
-this list against the checkout in both directions.
+Check this list against the checkout in both directions. [Part 8](08-tests.md#1-files) gives each test folder its subject.
 
     src/
       emit/
         body.ts
         control/
+          control.ts
           finalizer.ts
-          jump.ts
           iteration.ts
+          jump.ts
           ready.ts
+          result.ts
           scope.ts
           suspend.ts
         frame/
@@ -24,7 +27,6 @@ this list against the checkout in both directions.
           closure.ts
           compute.ts
           list.ts
-          map.ts
           parts.ts
           transfer.ts
         releases/
@@ -35,13 +37,18 @@ this list against the checkout in both directions.
           step.ts
           stepped.ts
         slots/
-          accessor.ts
-          append.ts
+          forms.ts
+          jobs.ts
           lending.ts
-          places.ts
+          local-closure.ts
+          local-record.ts
+          nullable.ts
           operand.ts
+          placement.ts
+          places.ts
           plan.ts
           prefixes.ts
+          retained.ts
           variable.ts
         types/
           dispatch.ts
@@ -53,40 +60,51 @@ this list against the checkout in both directions.
           array.ts
           constant.ts
           number.ts
-          pattern.ts
           place.ts
-          shared.ts
           text.ts
           union.ts
-          unknown.ts
           view.ts
       index.ts
       layout/
+        address.ts
+        carrier.ts
         class.ts
         layout.ts
         loan.ts
+        plain.ts
         platform.ts
         shape.ts
         size.ts
-        stride.ts
         union.ts
         view.ts
       printer/
-        callback.ts
-        projection.ts
-        publication.ts
-        async.ts
         attribute.ts
+        callback.ts
         code.ts
         collections.ts
+        control.ts
+        foreign.ts
+        indexed.ts
+        loan.ts
+        machine.ts
         module.ts
         native.ts
         numbers.ts
+        plain.ts
+        pointer.ts
+        projection.ts
+        publication.ts
+        runtime/
+          async.ts
+          operations.ts
+          reports.ts
+          work.ts
         statement.ts
         struct.ts
+        symbol.ts
         types.ts
+        word.ts
         words.ts
-        work.ts
       project/
         emission.ts
         files.ts
@@ -94,132 +112,112 @@ this list against the checkout in both directions.
         start.ts
       runtime/
         Fault.cs
-        inspection/
-          Fields.cs
         async/
           AsyncSequence.cs
           Background.cs
           Closed.cs
-          Events.cs
-          Host.cs
           Imports.cs
           Loop.cs
           Native.cs
-          Publication.cs
           Outcome.cs
+          Publication.cs
+          Registration.cs
           Sequence.cs
           Task.cs
           Wait.cs
         catalog.ts
         collections/
           Arrays.cs
-          ManagedArrays.cs
-          Entries.cs
-          TextArrays.cs
-          Items.cs
           Fixed.cs
+          Items.cs
           List.cs
-          Map.cs
-          TextKey.cs
+          ManagedArrays.cs
           Slice.cs
+          TextArrays.cs
         files.ts
+        inspection/
+          Fields.cs
         numbers/
           Number.cs
           NumberText.cs
+          Scalar.cs
           SmallFloat.cs
-        patterns/
-          Pattern.cs
-          PatternCreate.cs
-          PatternData.cs
-          PatternSets.cs
-          PatternIterator.cs
-          PatternRewrite.cs
-          PatternMatches.cs
-          PatternSearch.cs
-          PatternSteps.cs
         sharing/
-          Atomic.cs
-          Block.cs
-          Count.cs
-          Entry.cs
-          Mutex.cs
-          Shared.cs
-          Uncaught.cs
+          Bounded.cs
         storage/
-          Allocation.cs
           Binding.cs
+          Block.cs
+          Capacity.cs
           Foreign.cs
-          Managed.cs
-          Place.cs
-          Cell.cs
           Handles.cs
-          ReferenceHandles.cs
-          Object.cs
+          Interior.cs
+          Loan.cs
+          Managed.cs
           Pending.cs
-          Root.cs
-          TextBlock.cs
+          Place.cs
+          ReferenceHandles.cs
+          Word.cs
         text/
           Boundary.cs
-          Case.cs
-          Encoding.cs
           Format.cs
           Message.cs
-          Parse.cs
-          Parts.cs
-          Position.cs
-          Search.cs
           Text.cs
-          TextItems.cs
-          Unicode.cs
       selection/
-        diagnostic.ts
-        exports.ts
-        delegate.ts
-        publication.ts
-        attributes.ts
-        properties.ts
         arguments.ts
         assembly.ts
+        attributes.ts
+        bounded.ts
+        delegate.ts
+        diagnostic.ts
+        driver.ts
+        exports.ts
+        foreign.ts
         generic.ts
-        public-names.ts
-        public-ownership.ts
         links.ts
+        machine.ts
         modules.ts
         names.ts
         native.ts
         options.ts
-      tree/
+        packed.ts
+        properties.ts
+        public-names.ts
+        public-ownership.ts
         publication.ts
+        raw.ts
+        runtime/
+          operations.ts
+          reports.ts
+      tree/
         attribute.ts
         binding.ts
         expression.ts
         item.ts
         operator.ts
+        publication.ts
         routine.ts
         statement.ts
         tree.ts
         type.ts
     command/
-      fields.ts
-      providers.ts
-      native.ts
-      manifest.ts
       build.ts
       describe.ts
+      images.ts
       links.ts
       main.ts
+      manifest.ts
+      native.ts
+      providers.ts
+      raw.ts
       settings.ts
       setup.ts
+      source.ts
       target.ts
     libraries/
-      tool.cs
-      tool.ts
-      tool.rules.json
-      tool.mjs
       bytes.mjs
-      bytes.rules.json
       bytes.ts
       callbacks.ts
+      conditions.ts
       describe.ts
       find.ts
       forms.ts
@@ -229,222 +227,219 @@ this list against the checkout in both directions.
       iteration.ts
       links.ts
       markers.ts
-      native.ts
       overloads.ts
       packages/
-        document.ts
-        identity.ts
+        assemblies.ts
+        assets.cs
+        assets.mjs
+        assets.ts
         attributes.ts
         bytes.ts
+        digest.ts
+        document.ts
         forwards.ts
+        identity.ts
         image.ts
         members.ts
+        record.ts
+        sdk.ts
         signatures.ts
         streams.ts
         tables.ts
-        assemblies.ts
-        assets.mjs
-        assets.rules.json
-        assets.cs
-        assets.ts
-        digest.ts
-        record.ts
-        sdk.ts
       reasons.ts
       signatures.ts
+      tool.mjs
+      tool.ts
     platform/
       backend/
+        assets.ts
         bytes.ts
-        format.ts
+        tool.ts
+      bitcast.ts
       choice.ts
       core.ts
-      ieee.cs
-      ieee.rules.json
-      ieee.ts
       input.ts
       list.ts
       names.ts
-      strings.ts
       unicode.ts
       utf8.ts
-      wide.cs
-      wide.rules.json
-      wide.ts
       words.ts
     scripts/
       binaries.mjs
+      bootstrap.mjs
       build.mjs
       command-package.mjs
       native-command.mjs
       notices.mjs
-      pattern-data.mjs
-      pattern-reader.mjs
       target.mjs
-      unicode.mjs
     test/
       architecture/
+        dependencies.test.mjs
+        managed.mjs
+        managed.test.mjs
+        native.json
+        pending-handles.json
+        pending.json
+        raw.mjs
         rules.ts
         structure.test.mjs
       cases/
+        Machine.cs.in
         cases.test.mjs
-        ticket.test.mjs
-        generated.test.mjs
         exits.mjs
+        generated.test.mjs
+        machine.test.mjs
+        machine.tsonic.ts
+        ticket.test.mjs
       command/
         command.test.mjs
+        common-step.test.mjs
+        event-offer.test.mjs
         installation.test.mjs
+        metadata.test.mjs
+        native.test.mjs
+        pointers.test.mjs
         projection.test.mjs
         providers.test.mjs
-        native.test.mjs
+        runtime.test.mjs
+        source-import.test.mjs
       cost/
         Measure.cs
+        basics/
+          Hand.cs
         cases.mjs
         cost.test.mjs
-        basics/
-          main.ts
-          Hand.cs
         growth/
-          main.ts
           Hand.cs
         lists/
-          main.ts
           Hand.cs
         operations/
-          main.ts
           Hand.cs
         waits/
-          main.ts
           Hand.cs
+          clock.cs
       libraries/
+        client.mjs
         libraries.test.mjs
       programs/
         checked.test.mjs
-        union-storage.test.mjs
+        control.test.mjs
         memory.test.mjs
-        programs.test.mjs
         owners.test.mjs
         places.test.mjs
+        programs.test.mjs
+        suppliers.test.mjs
+        union-storage.test.mjs
+        workers.test.mjs
       runtime/
+        Services.cs
         closing.test.mjs
         collections.test.mjs
         dispatcher.test.mjs
         probe.mjs
         runtime.test.mjs
+        services.test.mjs
         values.test.mjs
+        workers.test.mjs
+      self/
+        self.test.mjs
       support/
-        locations.mjs
-        project.mjs
-        adapter.mjs
         Caller.cs
-        direct.mjs
         CaseProvider.cs
+        adapter.mjs
         build.mjs
+        direct.mjs
+        executor.mjs
+        locations.mjs
+        process-slot.mjs
+        project.mjs
 
 ## 2. Imports
 
-The import order is tree, runtime, printer, layout, selection, emit, project.
-Only the last four consume checked program facts. The command uses index.ts.
-Options describe target choices. Native adapters consume this one output plan.
-Layout and OutputNames describe closed representations and bindings.
-emitProject orders emitModule and startModule. emitTypes precedes instanceBody
-and writeStatements within each module. printModule renders a Tree.
+The import order is tree, runtime, printer, layout, selection, emit, project. Only the last four consume checked program facts. The command uses index.ts.
+Layout owns validation and escaping of qualified CLR identifiers for both physical types and method references. Selection owns the mapping from checked declarations to suppliers. Options describe target choices. Layout and OutputNames give closed representations and bindings.
+emitProject reserves methods before emitTypes and emitModule. startModule supplies the application entry. printModule renders a Tree.
 
 ## 3. What is read from Program
 
-The command supplies the checked program, output request, native links,
-framework and package identities and source paths to `emitCSharp`.
-It returns one project or one [refusal](07-command.md). No file access here.
-Project files are relative names and text, plus requests for the command to
-supply required runtime files. Identical input gives identical output.
+The exported `emitCSharp` borrows the checked program and consumes `owned<CSharpOptions>` from `createOptions` on both success and [refusal](07-command.md).
+The command calls `emitProject` with its local options, retaining framework and package identities for the manifest. Neither emitter accesses files.
+Project files are relative names and text, plus requests for the command to supply required runtime files. Identical input gives identical output.
 
 ## 4. Tree
 
-The tree is a small C# vocabulary. No checked operation or token string asking the
-printer to choose a language action survives in it. Types distinguish named,
-constructed, array, pointer and byref forms. Arguments carry value, `in`,
-`ref` or `out`. Calls identify their already selected target. Blocks contain
-local declarations, assignments, labels, branches, switches, checked or
-unsafe scopes, returns, throws, catches with filters, finalizers, awaits and
-iterator statements. Each expression knows its type and precedence.
-Reject unresolved names and jumps into a protected region during validation.
+The typed C# tree contains no checked operations. Layout supplies closed plain rows. Selection supplies the reached driver identities, closed actions and CLR bindings. The runtime printers consume these rows and symbols without importing layout, selection or Program. Slots and closed signatures give operand and result types. Operator kinds fix precedence. Arguments
+carry value, `in`, `ref` or `out`. Resolve names and access when reserving and filling declarations. Build typed blocks and choose transfers by
+part 4 §8. A return in a local consumer stays a return. The C# compiler checks label visibility, uniqueness and protected regions when building the generated units. Test every jump form there.
 
 ## 5. Printer
 
-Print explicit parentheses at equal precedence where reassociation changes
-evaluation. Qualify framework names with `global::` and use assembly aliases
-for competing native names. Escape controls, quotes and nonprinting units
-independently for C#, XML and JSON. Fix UTF-8, LF and invariant numbers.
+Print explicit parentheses at equal precedence where reassociation changes evaluation. Qualify framework names with `global::` and use assembly aliases
+for competing native names. Escape controls, quotes and nonprinting units independently for C#, XML and JSON. Fix UTF-8, LF and invariant numbers.
 
-Each generated C# source enables nullable annotations and disables nullable
-flow warnings locally. Keep annotations on exported signatures so C#
+Each generated C# source enables nullable annotations and disables nullable flow warnings locally. Keep annotations on exported signatures so C#
 callers see optional references. Tsonic verifies absence before emission.
-Reanalyzing generated decision graphs in the SDK 11.0.100 nullable walker
-can crash the compiler. Keep caller, provider and runtime files under their
+Reanalyzing generated decision graphs in the SDK 11.0.100 nullable walker can crash the compiler. Keep caller, provider and runtime files under their
 own nullable settings. Never change project-wide warnings for this.
 
 ## 6. Names
 
-Keep installed aggregate layouts by TypeId for this emission. A recursive
-edge cannot expose an incomplete layout. Borrow field rows from the program
-during selection. The printer shares local spellings, default declarations
-and module constant references within one output, indexed by slot or
+Keep installed aggregate layouts by TypeId for this emission. A recursive edge cannot expose an incomplete layout. Borrow field rows from the program
+during selection. The printer shares local spellings, default declarations and module constant references within one output, indexed by slot or
 constant id. No name table survives into the next project.
+Shapes borrows the selected module owners directly from OutputNames. Resolve native types, including nested arguments, when constructing
+the closed type. Print and check the same spelling. Never link names by substitution in C# or a serialized signature. Refuse a missing owner.
 
-Give private types, constants, functions, closures, locals and labels
-distinct prefixes. Row numbers disambiguate private implementations only.
-A `static readonly` value belongs to its
-closed owner. Use declaration ids for references, including re-exports.
-A private name never depends on a public spelling being globally unique.
+Preserve authored case and spelling in each declaration and use. Escape keywords with @.
+Suffix only actual collisions, including conflicts with runtime types, CLR names and nested payloads. Use identity-based names for compiler-created details. Choose generated pattern locals after source locals. Qualify shared constants through M0.
+Keep static readonly values with their closed owner. Use declaration ids even for re-exports. A private name never depends on a public spelling being globally unique.
 
-Keep one internal static partial class M0. Closures, dispatch tables and
-release helpers share private members. Separate classes would require
-wider access and cross-class qualification for the same closed rows.
+Keep closures, dispatch tables and release helpers private in one internal static partial class M0 to avoid wider access and cross-class qualification.
 Place methods by their definition module, including specializations.
-For multiple parts derive source names from the package instance and
-module name digest (module id for in-memory emission without a digest).
-M0.cs holds shared declarations or the entire single-part program.
-Split again before the next complete member group would exceed 8,192
+For multiple parts derive source names from the package instance and module name digest (module id for in-memory emission without a digest).
+M0.cs holds shared declarations or the entire single-part program. Split again before the next complete member group would exceed 8,192
 lines including the file wrapper. Keep a larger single group intact.
-Number the continuations within that module. No run-order dependency on C# static
-constructors. Build immutable constants from their known values and
-establish runtime-owned storage before calling user code.
+Number continuations per module. Initialize constants from known values and runtime storage before user code, independently of C# static constructor order.
 
-Mark generated C# with the auto-generated header. In the compiler's own
-Command.csproj disable EnableTrimAnalyzer, EnableAotAnalyzer and
-EnableSingleFileAnalyzer. These Roslyn passes duplicate expensive analysis
-of closed generated code. Preserve the IL checks at NativeAOT publication
-and all ordinary compiler diagnostics. New project instructions explain
+Use the auto-generated header. Only the compiler's Command.csproj disables EnableTrimAnalyzer, EnableAotAnalyzer and EnableSingleFileAnalyzer. These Roslyn passes duplicate expensive analysis
+of closed generated code. Preserve the IL checks at NativeAOT publication and all ordinary compiler diagnostics. New project instructions explain
 these settings. Existing projects retain their analyzer choices.
 
-Read site and position from the supplied origin. Preserve every OriginRole.
-ImplicitCopy alone grants no substitution. A missing SlotName gets a
-synthetic local. For a present name without text retain its origin on
-that local. Otherwise escape the spelling and disambiguate by id.
+Use the checked name for a named local. Use the supplied origins of operations and slots for #line and errors. Keep every role. ImplicitCopy alone grants no substitution.
+Keep authored names on public types, fields, methods and export parameters. In each routine allocate identifiers across nested scopes together. Count catch variables,
+wait results and flags too. A source variable called failure must survive a cleanup catch.
+Use @ only in C# syntax. Compare and publish CLR names without it. Encode nonidentifiers and the reserved Encoded_ prefix
+as Encoded followed by decimal scalars prefixed by underscores. Use Encoded_ArgN only for an unnamed input.
+When a property would have its enclosing type's name, use Encoded_Field and the same scalar suffix. Test event with a field event.
+In Exports.cs keep public declarations in the export namespace. Forward arguments and refs in one expression to internal ExportCalls.Encoded_CallN
+in Tsonic.Generated. Put all conversion bodies and projection helpers there.
+Qualify references across these namespaces. A public Text, M0 or Projection0 then keeps its name without hiding internal types. Relocate both namespaces
+together in the embedded reader and case batches. Test Text with a string field.
 
-Attach `#line` to calls and potentially failing expressions using `program.site` and `program.position`.
-Skip pure moves, labels and declarations. For an invalid directive path
+Attach `#line` to calls and potentially failing expressions using `program.site` and `program.position`. Skip pure moves, labels and declarations. For an invalid directive path
 (quote or line separator) or a line outside the CLR range, retain the
-original site on Line and in an escaped source comment. Hide that span. Give the path on the first
-mapping in each method and when it changes. Count physical lines between
-calls. Use a number-only directive when the logical line would drift,
-including two calls on one source line. Map to the actual source in force, with a path relative to the generated
+original site on Line and in an escaped source comment. Hide that span. Give the path on the first mapping in each method and when it changes. Count physical lines between
+calls. Use a number-only directive when the logical line would drift, including two calls on one source line. Map to the actual source in force, with a path relative to the generated
 unit. For in-memory projects with no source root and synthetic language operations, use hidden lines. Use one-based line and column for display. Hide scaffolding with
 `#line hidden` and reset at the end of the method. For generated source
-use the reported expansion site. Keep site ids and file/line for runtime
-faults that require them. Do not promise source lines in native stack
+use the reported expansion site. Keep site ids and file/line for runtime faults that require them. Do not promise source lines in native stack
 traces. Capture the language message independently of debug symbols.
 
-Use `Tsonic.Exports.Package` followed by each package name scalar encoded
-as an underscore and decimal digits. For unnamed libraries use the fixed
+Use `Tsonic.Exports.Package` followed by each package name scalar encoded as an underscore and decimal digits. For unnamed libraries use the fixed
 `Tsonic.Exports.Unnamed` in the owning assembly. Never hash code or entry lists.
-Use the file stem with an initial capital for the module class. On a module
-collision or a method matching its class name use Module and the encoded
-source path. Escape keywords. Report incompatible fixed names with CSHARP_EXPORT.
+Use the file stem for the generated module class. On a module collision or a method matching its class name use Module and the encoded module path. Only for a path shared by
+distinct packages add a double underscore and the encoded instance. Escape keywords. Refuse incompatible fixed names with CSHARP_EXPORT.
 Include part 5’s Host in this namespace only where required.
 
 ## 7. Runtime
 
-The project requests the runtime files for its selected forms. The [build output](#9-files-of-a-build) records those files.
+Keep runtime types in Tsonic.Runtime and user products in Tsonic.Generated.
+Qualify any type hidden by an authored name. Preserve Socket, Registration,
+Block, Text, List, Task and String even when the runtime needs those names.
+Select runtime files from the actual operations, closed fields and nested
+type arguments. Record the transitive file set in the build output. Follow
+[part 11](11-machine.md) for managed carriers. A class name alone never
+requests a runtime file.
 
 ## 8. Selection
 
@@ -456,21 +451,31 @@ The project requests the runtime files for its selected forms. The [build output
 2. Schedule `selection.demand` in supplied order by subject, reason and
    exporting home. Keep first sites and process every use. Emit a CLR
    definition once. Respect separate construction, ownership and End demand,
-   including exported results. Read bodies, contents, loans, names, kernels
+   including exported results. Read bodies, contents, loans, names
    and selected attributes from this selection. Use `nextReached` for
    dependencies and `reached` in written order even without completion.
    Keep structural ids. Omit the language module only for empty packageInstance, name and displayPath together.
-3. Apply [device policy](09-kernels.md) before Supply. Use shared positions
-   in provider order for emitted domains. Part 6 checks each closed ABI.
-4. Reserve recursive layouts and signatures. Place definitions by module,
+3. Apply [device policy](09-kernels.md) before Supply. Gather file and
+   assembly providers. Bind each demanded external to its provider position
+   once with Supply. A missing or repeated provider stops here.
+4. Now compute aggregate shapes, public forms and ownership. Build the
+   adapters from the bound positions. Part 6 checks each closed ABI.
+   Reserve recursive layouts and signatures. Place definitions by module,
    including arrows in their defining home. Choose runtime files for these forms.
 5. Emit a typed tree of C# declarations, methods and statements for each
-   unit. Validate references, visibility, labels, exits and unsafe contexts,
-   then print. Collect the source paths for the manifest. No C# reader,
+   unit. Resolve references and exits and restrict unsafe contexts before
+   printing. Use §4 for the CLR checks. Collect the source paths for the manifest. No C# reader,
    optimizer on printed strings or second traversal of source syntax.
 
-For `export {f as g}` in api.ts expose `Api.g()`. Keep distinct origins
-through native sharing. Return no files on refusal.
+Use the published instance id, owner module, name and first request
+origin for a made copy. Test `made()` before asking for a declaration.
+Its key has the copied type as owner and no function arguments or quotes.
+Reserve the method just like a written body. Never look up a source
+attribute, constructor, external or export for a missing declaration.
+
+For `export {f as g}` in api.ts expose `Api.g()`. Keep distinct origins through native sharing. Locate a refused projection with
+`siteOf(program, entry.origin)` from part 24, Selection, even for a
+re-export. Keep the parameter and field path in the message. Never substitute the instance, type, parameter or field origin for the selected value's site. Return no files on refusal.
 
 ## 9. Files of a build
 
@@ -489,103 +494,88 @@ Under the selected output folder, normally `out/csharp/`, the design writes
         Data<ordinal>.cs         constants and source locations
     runtime/                     selected C# runtime sources in their subfolders
 
-
 The shared command owns `.tsonic` and replacement. The manifest contains
 `target`, `program` with version, `profile` (net11.0), evaluated framework,
 SDK and reference pack, qualified `host` or null, `start` (null for a library),
 `files`, `exports` in request order, `types`, `packages` and reference identities
-and content digests per part 7. Record each export’s root, exported spelling,
-CLR owner, method, signature, wait and failure flags. Use stable relative paths.
-Omit timestamps, installation prefixes and SDK products.
+and content digests per part 7. Record each export’s root (instance and module), name, CLR owner, method, wait and failure flags. Read its signature in Exports.cs.
+Use stable relative paths without timestamps, installation prefixes or SDK products.
 
-This is the whole output. A project in memory represents these files.
-The user's [SDK project](07-command.md) includes generated and runtime
-sources alongside any local native files. Use one static Main independent
-of the project name. Use explicit namespace qualification and enable
-nullable annotations within sources that need them.
+This is the whole output. A project in memory represents these files. The user's [SDK project](07-command.md)
+includes generated and runtime sources alongside any local native files. Use one static Main independent of the
+project name. Use explicit namespace qualification and enable nullable annotations within sources that need them.
 
 ## 10. Tests
 
-The [structure checks](08-tests.md#5-structure) compare the inventory, imports and generated names.
+The [structure checks](08-tests.md#5-structure) compare inventory, imports and names.
+Build the exit matrix in test/cases/exits.mjs, including break and continue through nested finalizers, with the SDK.
+
+## 11. Ordinary managed forms at the last use
+
+[Managed forms](01a-managed-forms.md) defines the final choices and their limits for this tree.
 
 ## Public CLR signatures for 0.3.0
 
-P means the public form of a component. These rules govern the C# caller only. Reject the first incompatible child at its declaration with CSHARP_EXPORT. Part 06 covers the reverse direction at native calls.
+P means the public form of a component. For a C# caller report the first incompatible child with its path at the selected export under §8 (CSHARP_EXPORT). Part 06 covers the reverse direction at native calls.
 
 | Tsonic | CLR form and direction | Lifetime and cost |
 | --- | --- | --- |
-| Numbers, boolean, Index, unknown | CLR scalar or object, both ways | Check the index bound. Copy bits, retain objects or convert tagged text once by length under part 6. |
+| Numbers and boolean | CLR scalar, both ways | Keep the exact value, width and signedness. |
 | Text, optional values | string, nullable P | Copy text by length. Use null only for absence. |
 | Class requiring @finish, directly or through owned fields | Refused | Export a wrapper that finishes the resource before returning. |
 | Arrays, lists, data records and classes with public data only | P[], generated struct | Copy recursively, check extents and write back changes. Linear in contents. |
 | Union | object with distinct CLR arm types | Test tag or type, copy the active arm. For colliding arms export two functions. |
-| Slice input | ReadOnlySpan<P> or mutable Span<P> for synchronous layout-compatible data with no retention. Otherwise P[]. | Pin only for the call. Otherwise copy in order, keep storage through completion and write mutable elements back before release. |
+| Slice input | ReadOnlySpan<P> or mutable Span<P> for synchronous compatible data without retention. Otherwise P[]. | Pass the actual span through synchronous users. For conversion copy in order, keep through completion and write mutable elements back before release. |
 | Read result | Copy scalar, text or small data value | Convert before releasing inputs. No address leaves the wrapper. Use owned values for mutable results. |
-| Map, Set | IReadOnlyDictionary<K,V>, IReadOnlySet<K> for read or owned inputs. Mutable inputs use ref Dictionary<K,V>, ref HashSet<K>. Dictionary<K,V>, HashSet<K> out. | Copy entries in enumeration order, linear expected cost. Import in the supplied order. Dictionary and HashSet make no order guarantee to an external caller. An array of entries carries order across that boundary. |
+| Package class | The class rules below | Keep the declared identity and all component obligations. |
 | Sequence, AsyncSequence | IEnumerable<P>, IAsyncEnumerable<P> out only | Each step copies the item. Dispose or DisposeAsync closes the cursor once. Accept arrays instead of input cursors. |
 | Value class owning a drop hook or private state, no loans or mandatory finish | Sealed IDisposable handle as direct input or owned result | One typed native slot per live handle. Constant-time access. Move the payload on transfer. Explicit disposal runs its release policy. |
 | Reference class | Sealed handle named for the source class, both ways | One handle per live identity. Borrow for a call or transfer the owner. IDisposable runs the same release as source scope exit. Constant time excluding cleanup. Use exported functions for operations. |
 | Error | System.Exception | Copy message text in either direction. |
 | Task | Task or Task<P> result | Keep imported loans through completion. Await before passing an input. A CLR ref requires proof of synchronous completion. |
 | Function, interface | Immediate delegate input or consuming single-method delegate input | Root through use. End the consumed target once. Return data instead of a callable. |
-| Shared, Weak, Atomic, Mutex | No copied representation | Export operations on an owning handle. A copy loses synchronization or identity. |
-| Position, RegExp, Match, bare null | No standalone representation | Export offsets, pattern text or matched data. Use a nullable value for absence. |
+| Bare null | No standalone representation | Use a nullable value for absence. |
 
 Follow [shared part 24, Public type names](../../../../tsonic/spec/current/lld/24-native-targets.md#15-public-type-names).
-Use `selection.names` for selected roots, first alias, structural codes and
-collision extensions. Keep declaration names for classes and interfaces,
+Use `selection.names` for selected roots, first alias, structural codes and collision extensions. Keep declaration names for classes and interfaces,
 qualify module conflicts by path and distinguish closed applications by code.
 Use the selected alias or shared kind and code for structural definitions.
-Under `types` list each generated public type transitively with kind, parts,
-origin, aliases with roots, qualified CLR name and `collided`. Keep private
-implementation types out. CLR aliases share one public definition.
+List each generated public type transitively under `types` with kind, parts, origin, other `aliases` as {instance,module,name} even for the same name in another root, qualified CLR `type` and `collided`. Omit private types.
+Use Encoded_Cell and Encoded_Receive inside handles, so Cell keeps its name. Qualify a handle named Dispose under §6 to preserve the public Dispose method.
 
 ### Reference ownership
 
-Only a top-level owned reference result or direct reference input crosses
-as a handle. Keep reference fields inside Tsonic. Expose operations as
-module functions. A sealed handle has a private constructor. Its cell holds
-the native owner at a stable address. Acquire shared or exclusive access
-before the call, retaining loans until completion. Pass a consumed owner
-only after all conversions succeed. Return a mutable replacement to the
-caller even on a failing body. Transfer a task result only on successful
-conversion. Ordinary result cleanup continues to own failed conversions.
+Only a top-level owned reference result or direct reference input crosses as a handle. Keep reference fields inside Tsonic. Expose operations as
+module functions. A sealed handle has a private constructor. Its cell holds the managed identity. Acquire shared or exclusive access
+before the call, retaining loans until completion. Pass a consumed owner only after all conversions succeed. Return a mutable replacement to the
+caller even on a failing body. Transfer a task result only on successful conversion. Ordinary result cleanup continues to own failed conversions.
 
-The address indexes a weak handle reference. A transferred owner can
-return to the same handle. Forget the address before freeing the object
-so reuse cannot revive an old handle. Guard lookup, loan counts and
-transfer with one lock. Run no Tsonic cleanup under the lock. Dispose
-detaches the owner once and invokes its generated element release policy.
-The caller must dispose a live owner. There is no finalizer running user
-code. A consumed handle rejects access until the owner returns. Only
+Index a weak handle by managed object identity. A transferred owner can return to the same handle. Guard lookup, loan counts and
+transfer with one lock. Run no Tsonic cleanup under the lock. Dispose detaches the owner once and invokes its generated element release policy.
+The caller must dispose a live owner. There is no finalizer running user code. A consumed handle rejects access until the owner returns. Only
 libraries exposing reference handles need the registry.
 
 ### Single-owner value handles
 
-Read Finish from selection.contents. Propagate native hiding needs only
-over its owned edges. Keep one closed native slot in the sealed public class.
-The handle contains no public fields. It shares the lease protocol with
-reference handles. A read can coexist with reads. A mutable or consuming
+Read `selection.contents.finish` before choosing a public form and
+`selection.contents.containsLoan` before giving out a handle. Propagate
+only hiding needs over shared owned edges. Keep one managed cell per handle.
+The handle contains no public fields. It shares the lease protocol with reference handles. A read can coexist with reads. A mutable or consuming
 call excludes all other access, including callback reentry and other threads.
-Hold async borrows through completion. Reject conflicting access before
-moving any input. A mutable update changes the slot itself.
+Acquire every handle lease in order before allocating any converted argument cell. In `see(text, ticket)` a disposed ticket must leave no text cell.
+Hold async loans through completion. Move only after conversion. Mutate the actual slot.
 
-Move an owned argument out exactly once, leaving the old handle empty
-even on a failing call. An owned result initializes a fresh handle.
-Do not register addresses for value handles. Reject access to an empty
-handle with ObjectDisposedException naming the class. Dispose detaches
-a live payload once, frees the slot and invokes the ordinary release policy
-outside the lock. A forgotten handle never runs its drop hook. No finalizer
+Move an owned argument out exactly once, leaving the old handle empty even on a failing call. An owned result initializes a fresh handle.
+Keep value handles outside this registry. Reject access to an empty handle with ObjectDisposedException naming the class. Dispose detaches
+a live payload once, vacates the slot and invokes the ordinary release policy outside the lock. A forgotten handle never runs its drop hook. No finalizer
 executes user code. Use `using` at the caller.
 
-Reject classes containing loans or requiring explicit finish. Keep the
-finish operation inside Tsonic. Reject nested owner handles in records,
+Reject classes containing loans or requiring explicit finish. Keep the finish operation inside Tsonic. Reject nested owner handles in records,
 collections and unions. Offer a separate handle or a snapshot instead.
 
 ## User build
 
-The user supplies the SDK project and links native npm projects by path.
-Part 7 checks restored inputs and requires the SDK to compare the manifest
-before compilation and publication. Regenerate after changes. Compile source providers and
+The user supplies the SDK project and links native npm projects by path. Part 7 checks restored inputs and records their identities and digests
+in the manifest. Regenerate after changes. Compile source providers and
 generated files together. A failure in generated code with unchanged
 valid inputs is a defect in this target or its descriptions.

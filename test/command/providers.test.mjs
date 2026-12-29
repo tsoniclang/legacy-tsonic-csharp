@@ -26,16 +26,15 @@ export function main(): void {
     other.x = 8;
     if (point.sum() !== 9 || other.sum() !== 13) throw new Error("point");
 }`);
-    writeFileSync(join(cwd, "src/point.ts"), `export declare class Point implements ImplicitlyCopyable {
+    writeFileSync(join(cwd, "src/point.ts"), `import { attr, native } from "lang:attributes";
+attr(native({category:"value"}), {constructor:native({thread:"any",requires:"nothing"}),
+    sum:native({thread:"any",requires:"nothing",receiver:{escapes:"no"}})});
+export declare class Point implements Copy {
     x: int32;
     y: int32;
     constructor(x: int32, y: int32);
     sum(): int32;
 }`);
-    const op = { thread: "any", requires: "nothing" };
-    writeFileSync(join(cwd, "src/point.rules.json"), JSON.stringify({
-        Point: { category: "value" }, "Point.constructor": op, "Point.sum": op
-    }));
     writeFileSync(join(cwd, "src/point.cs"), `public static class point {
     public struct Point(int a, int b) {
         public int x = a;
@@ -61,10 +60,9 @@ test("same module and member names in two provider packages stay distinct", () =
         writeFileSync(join(lib, "package.json"), JSON.stringify({name, version: "1.0.0"}));
         writeFileSync(join(lib, "tsonic.json"), JSON.stringify({name: prefix + ":", targets: ["csharp"]}));
         writeFileSync(join(lib, name + ".csproj"), '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup></Project>');
-        writeFileSync(join(lib, "src/index.ts"), "export declare function answer(): int32;");
-        writeFileSync(join(lib, "src/index.rules.json"), JSON.stringify({
-            answer: { thread: "any", requires: "nothing", fails: false, inputs: [] }
-        }));
+        writeFileSync(join(lib, "src/index.ts"), `import { attr, native } from "lang:attributes";
+attr(native({thread:"any", requires:"nothing", fails:false}));
+export declare function answer(): int32;`);
         writeFileSync(join(lib, "src/index.cs"), `namespace ${prefix}_lib;
 public static class index { public static int answer() => ${value}; }`);
         references.push(`<ProjectReference Include="node_modules/${name}/${name}.csproj" />`);
@@ -88,16 +86,13 @@ export async function main(): Task<void> {
     const items = await read();
     if (items.count !== 2 || value(items[0]) !== 5 || value(items[1]) !== 8) throw new Error("handles");
 }`);
-    writeFileSync(join(cwd, "src/entries.ts"), `export declare class Entry implements ImplicitlyCopyable {
-    private constructor();
-}
+    writeFileSync(join(cwd, "src/entries.ts"), `import { attr, native } from "lang:attributes";
+attr(native({category:"handle",identity:true}), {constructor:native({thread:"program",requires:"nothing",fails:false})});
+export declare class Entry implements Copy { private constructor(); }
+attr(native({thread:"program", requires:"nothing", fails:false}));
 export declare function read(): Task<Entry[]>;
+attr(native({thread:"program", requires:"nothing", fails:false}));
 export declare function value(item: Entry): int32;`);
-    const op = { thread: "program", requires: "nothing", fails: false, inputs: [] };
-    writeFileSync(join(cwd, "src/entries.rules.json"), JSON.stringify({
-        Entry: {category: "handle", identity: true, sendable: false, shareable: false},
-        "Entry.constructor": op, read: op, value: {...op, inputs: [{}]}
-    }));
     writeFileSync(join(cwd, "src/entries.cs"), `using System.Threading.Tasks;
 public static class entries {
     public sealed class Entry(int i) { public int Value => i; }
@@ -114,10 +109,11 @@ test("a native overload keeps its C# name when the first declaration is unused",
     application(cwd);
     writeFileSync(join(cwd, "src/main.ts"), `import { tag } from "./tags";
 export function main(): void { if (tag(7) !== "second") throw new Error("wrong overload"); }`);
-    writeFileSync(join(cwd, "src/tags.ts"), `export declare function tag(v: string): string;
+    writeFileSync(join(cwd, "src/tags.ts"), `import { attr, native } from "lang:attributes";
+attr(native({thread:"any",requires:"nothing"}), {v:native({escapes:"no"})});
+export declare function tag(v: string): string;
+attr(native({thread:"any",requires:"nothing"}));
 export declare function tag(v: int32): string;`);
-    const facts = {thread: "any", requires: "nothing"};
-    writeFileSync(join(cwd, "src/tags.rules.json"), JSON.stringify({"tag(string)": facts, "tag(int32)": facts}));
     writeFileSync(join(cwd, "src/tags.cs"), `public static class tags {
     public static string tag(string v) => "first";
     public static string tag(int v) => "second";
@@ -135,10 +131,13 @@ export function main(): void {
     const bytes: uint8[] = [7, 8];
     if (view("😀", bytes) !== 10 || copy("😀", bytes) !== 10 || bytes[1] !== 8) throw new Error("conversion");
 }`);
-    writeFileSync(join(cwd, "src/units.ts"), `export declare function view(text: string, bytes: uint8[]): int32;
+    const units = `attr(native({thread:"any",requires:"nothing",fails:false}),
+    {text:native({escapes:"no"}),bytes:native({escapes:"no"})});`;
+    writeFileSync(join(cwd, "src/units.ts"), `import { attr, native } from "lang:attributes";
+${units}
+export declare function view(text: string, bytes: uint8[]): int32;
+${units}
 export declare function copy(text: string, bytes: uint8[]): int32;`);
-    const op = {thread: "any", requires: "nothing", fails: false, inputs: [{escapes: "no"}, {escapes: "no"}]};
-    writeFileSync(join(cwd, "src/units.rules.json"), JSON.stringify({view: op, copy: op}));
     writeFileSync(join(cwd, "src/units.cs"), `using System;
 public static class units {
     public static int view(ReadOnlySpan<char> text, ReadOnlySpan<byte> bytes) => text.Length + bytes[1];
@@ -163,9 +162,9 @@ export async function main(): Task<void> {
     }
     throw new Error("expected missing");
 }`);
-    writeFileSync(join(cwd, "src/io.ts"), "export declare function read(): Task<void>;");
-    const read = {thread: "program", requires: "nothing", fails: false, inputs: []};
-    writeFileSync(join(cwd, "src/io.rules.json"), JSON.stringify({read}));
+    writeFileSync(join(cwd, "src/io.ts"), `import { attr, native } from "lang:attributes";
+attr(native({thread:"program", requires:"nothing", fails:false}));
+export declare function read(): Task<void>;`);
     writeFileSync(join(cwd, "src/io.cs"), `using System.Threading.Tasks;
 public static class io {
     public static Task read() => Task.FromException(new System.IO.IOException("missing"));
@@ -213,21 +212,23 @@ export function main(): void {
     if (pair.a.x !== 1 || pair.a.y !== 2 || pair.b.x !== 3 || pair.b.y !== 4) throw new Error("result");
     if (read(pair) !== 1234 || consume(pair) !== 4321) throw new Error("argument");
 }`);
-    writeFileSync(join(cwd, "src/pairs.ts"), `export declare class Point implements ImplicitlyCopyable {
+    writeFileSync(join(cwd, "src/pairs.ts"), `import { attr, native } from "lang:attributes";
+attr(native({category:"value"}));
+export declare class Point implements Copy {
     readonly x: int32;
     readonly y: int32;
 }
-export declare class Pair implements ImplicitlyCopyable {
+attr(native({category:"value"}));
+export declare class Pair implements Copy {
     readonly a: Point;
     readonly b: Point;
 }
+attr(native({thread:"any",requires:"nothing"}));
 export declare function make(): Pair;
+attr(native({thread:"any",requires:"nothing"}), {pair:native({escapes:"no"})});
 export declare function read(pair: Pair): int32;
+attr(native({thread:"any",requires:"nothing"}));
 export declare function consume(pair: owned<Pair>): int32;`);
-    const op = { thread: "any", requires: "nothing" };
-    writeFileSync(join(cwd,"src/pairs.rules.json"), JSON.stringify({
-        Point: {category:"value"}, Pair: {category:"value"}, make:op, read:op, consume:op
-    }));
     writeFileSync(join(cwd,"src/pairs.cs"), `public static class pairs {
     public static ((int,int),(int,int)) make() => ((1,2),(3,4));
     public static int read(((int x,int y) a,(int x,int y) b) p) => 1000*p.a.x+100*p.a.y+10*p.b.x+p.b.y;
@@ -256,7 +257,10 @@ export async function main(): Task<void> {
 }`);
     invoke(cwd,"build",0);
     const code = moduleSource(cwd);
-    assert.match(code,/private static int Ready\d+\([\s\S]*?v\d+ = Ready\d+\(/);
+    // Both links in three -> two -> one must be direct. The outer wait
+    // can have a failure edge even when its handler has no work to do.
+    assert.equal(code.match(/private static int Ready\d+\(int /g)?.length, 3);
+    assert.equal(code.match(/v\d+ = Ready\d+\(v\d+\)/g)?.length, 2);
     assert.match(code,/await v\d+\.Wait\(this\)/);
     execFileSync("dotnet",["run","--project","Example.csproj","-c","Release"],{cwd, timeout:90000});
 });
@@ -291,6 +295,11 @@ test("only a pure shared payload accessor can replace a counted list copy", () =
     writeFileSync(join(cwd,"tsonic.json"),JSON.stringify({main:"src/main.ts",targets:["csharp"]}));
     writeFileSync(join(cwd,"src/main.ts"), `function read(item: owned<Shared<int32>>): int32 { return item.value; }
 function offset(item: owned<Shared<int32>>): int32 { return item.value + 1; }
+function checked(item: owned<Shared<int32>>): int32 {
+    const value = item.value;
+    if (value === 3) throw new Error("three");
+    return value;
+}
 function arm(i: int32): int32 | boolean { return (i & 3) === 0 ? true : i & 15; }
 export function main():void {
     const items = [new Shared<int32>(2), new Shared<int32>(3)];
@@ -299,11 +308,13 @@ export function main():void {
     const choice = arm(v);
     if (!is<int32>(choice) || choice !== 3) throw new Error("bad");
     if (offset(copy(items[uint32(i)])) !== 4) throw new Error("offset");
+    try { checked(copy(items[uint32(i)])); } catch (e) { if (e.message === "three") return; }
+    throw new Error("missing failure");
 }`);
     invoke(cwd,"build",0);
     const code = moduleSource(cwd);
     assert.match(code,/\.Element\(v\d+\)\.Data/);
-    assert.match(code,/\.Element\(v\d+\)\.Copy\(\)/);
+    assert.equal(code.match(/\.Element\(v\d+\)\.Copy\(\)/g)?.length, 2);
     execFileSync("dotnet",["run","--project","Example.csproj","-c","Release"],{cwd, timeout:90000});
 });
 
@@ -311,7 +322,7 @@ function projectedReader(code) {
     return code.split("internal static bool ").map(part => part.split("\n    }")[0]).find(part => part.includes(".Tag is"));
 }
 
-test("read projections lend named unions and scalar arguments while explicit copies stay owned", () => {
+test("a twice-read union stays owned while its arm and the unchanged field are lent", () => {
     const cwd = mkdtempSync(join(tmpdir(), "projected reads "));
     application(cwd);
     mkdirSync(join(cwd,"src"));
@@ -331,10 +342,12 @@ export function main(): void {
     invoke(cwd,"build",0);
     const code = moduleSource(cwd);
     const method = projectedReader(code);
-    assert.match(method,/ = ref v0\.f1;/);
+    assert.match(method,/v0\.f1\.Copy\(\)/);
+    assert.match(method,/ref readonly T\d+ v\d+ = ref v\d+\.Data\.a\d+;/);
     assert.equal(method.match(/\bv0\.f0\b/g)?.length, 1);
     assert.match(method,/\bF\d+\(in v0\.f0\)/);
-    assert.doesNotMatch(method,/\.(?:Copy|Take|End)\(/);
+    assert.equal(method.match(/\.Copy\(/g)?.length,1);
+    assert.match(method,/finally \{ v\d+\.End\(\);/);
     assert.match(code,/v0\.f0\.Copy\(\)/);
     execFileSync("dotnet",["run","--project","Example.csproj","-c","Release"],{cwd, timeout:90000});
 });
@@ -357,21 +370,22 @@ export function main(): void {
     const code = moduleSource(cwd);
     assert.match(code,/IEnumerator<int> Items\d+\(/);
     assert.match(code,/yield return v\d+;/);
+    assert.match(code,/yield return v\d+;[^]*?ref int v\d+ = ref v\d+;/);
     assert.doesNotMatch(code,/Owner\.Create<Slots>|Interrupted/);
     execFileSync("dotnet",["run","--project","Example.csproj","-c","Release"],{cwd, timeout:90000});
 });
 
-test("explicit union loans pass either narrowed arm directly to a scalar reader", () => {
+test("narrowed union loans lend the receiver and retain an argument without Original", () => {
     const cwd = mkdtempSync(join(tmpdir(), "loan arguments "));
     application(cwd);
     mkdirSync(join(cwd,"src"));
     writeFileSync(join(cwd,"tsonic.json"),JSON.stringify({main:"src/main.ts",targets:["csharp"]}));
-    writeFileSync(join(cwd,"src/main.ts"), `class A implements ImplicitlyCopyable {
+    writeFileSync(join(cwd,"src/main.ts"), `class A implements Copy {
     readonly name: string;
     constructor(value: string) { this.name = value; }
     same(other: A): boolean { return this.name === other.name; }
 }
-class Kind implements ImplicitlyCopyable {
+class Kind implements Copy {
     readonly subject: A | boolean;
     constructor(subject: A | boolean) { this.subject = subject; }
     same(other: Kind): boolean {
@@ -384,12 +398,14 @@ class Kind implements ImplicitlyCopyable {
 export function main(): void {
     const a = new Kind(new A("a"));
     const b = new Kind(new A("b"));
-    if (a.same(b)) throw new Error("bad");
+    if (a.same(b) || !a.same(a) || a.same(new Kind(false))) throw new Error("bad");
+    if (!new Kind(true).same(new Kind(true))) throw new Error("bool");
 }`);
     invoke(cwd,"build",0);
     const method = projectedReader(moduleSource(cwd));
-    assert.equal(method.match(/ = ref v\d+\.As<T\d+>\(\);/g)?.length,2);
-    assert.doesNotMatch(method,/\.(?:Copy|Take|End)\(/);
+    assert.equal(method.match(/ = ref v\d+\.As<T\d+>\(\);/g)?.length,1);
+    assert.equal(method.match(/\.Copy\(/g)?.length,1);
+    assert.match(method,/(v\d+)\.Set\(v\d+\.As<T\d+>\(\)\.Copy\(\)\);[\s\S]*? = ref \1;[\s\S]*?finally \{ \1\.End\(\);/);
     execFileSync("dotnet",["run","--project","Example.csproj","-c","Release"],{cwd, timeout:90000});
 });
 
@@ -402,14 +418,13 @@ export function main(): void {
     const p = new Point(4);
     if (p.x !== 4) throw new Error("point");
 }`);
-    writeFileSync(join(cwd,"src/point.ts"), `export declare class Point implements ImplicitlyCopyable {
+    writeFileSync(join(cwd,"src/point.ts"), `import { attr, native } from "lang:attributes";
+attr(native({category:"value"}), {constructor:native({thread:"any",requires:"nothing"})});
+export declare class Point implements Copy {
     x: int32;
     private holds: int32;
     constructor(x: int32);
 }`);
-    writeFileSync(join(cwd,"src/point.rules.json"), JSON.stringify({
-        Point:{category:"value"}, "Point.constructor":{thread:"any", requires:"nothing"}
-    }));
     const supply = field => writeFileSync(join(cwd,"src/point.cs"), `using Number = System.Int32;
 public static class point {
     public struct Point(int a) {
@@ -421,7 +436,7 @@ public static class point {
         ["public int y = a;", "build", /missing public instance field/]]) {
         supply(field);
         const report = invoke(cwd, action, 1);
-        assert.match(report, /point\.ts:2:.*CSHARP_LINK.*Point\.x/);
+        assert.match(report, /point\.ts:4:.*CSHARP_LINK.*Point\.x/);
         assert.match(report, reason);
         assert.equal(existsSync(join(cwd,"out/csharp/generated/M0.cs")), false);
     }
@@ -505,7 +520,7 @@ class Probe : IDisposable {
         await ready;
         if (${owner}.view(27).n != 27) throw new Exception("scalar");
         if (${owner}.first(["ab", "c"]) != "ab") throw new Exception("text");
-        if (${owner}.read(new() { Encoded_233 = 5 }) != 5) throw new Exception("name");
+        if (${owner}.read(new() { @é = 5 }) != 5) throw new Exception("name");
         if (${owner}.apply(p.Add) != 5 || p.count != 0) throw new Exception("lent");
         if (${owner}.run(p.Take) != 9 || p.count != 1) throw new Exception("owned");
     });
@@ -523,12 +538,11 @@ function f(x: Runs | null): int32 {
     return call(x);
 }
 export function main(): void { if (f(null) !== 0) throw new Error("called"); }`);
-    writeFileSync(join(cwd,"src/boundary.ts"),`export interface Runs { run(): int32; }
+    writeFileSync(join(cwd,"src/boundary.ts"),`import { attr, native } from "lang:attributes";
+export interface Runs { run(): int32; }
+attr(native({thread:"any", requires:"nothing", fails:false}),
+    {x:native({escapes:"no",calls:["during","repeated"],accepts:"native"})});
 export declare function call(x: Runs): int32;`);
-    writeFileSync(join(cwd,"src/boundary.rules.json"), JSON.stringify({
-        call:{thread:"any", requires:"nothing", fails:false,
-            inputs:[{escapes:"no",calls:["during","repeated"],accepts:"native"}]}
-    }));
     writeFileSync(join(cwd,"src/boundary.cs"), `public static class boundary {
         public static int call(System.Func<int> f) => f();
     }`);
@@ -569,4 +583,17 @@ test("export refusals name the declaration, offending path and colliding arms", 
         assert.match(report,/main\.ts:1:.*CSHARP_EXPORT/);
         assert.match(report,message);
     }
+});
+
+test("a text extension alone supplies the runtime for a prepared suffix", () => {
+    const cwd = mkdtempSync(join(tmpdir(), "text extension "));
+    application(cwd);
+    mkdirSync(join(cwd,"src"));
+    writeFileSync(join(cwd,"tsonic.json"),JSON.stringify({main:"src/main.ts",targets:["csharp"]}));
+    writeFileSync(join(cwd,"src/main.ts"), 'export function main():void { let s = "a"; s += "b"; if (s !== "ab") throw new Error("growth"); }');
+    invoke(cwd,"build",0);
+    const code = moduleSource(cwd);
+    assert.match(code,/Text\.Extend\(ref /);
+    assert.doesNotMatch(code,/Text\.(?:Single|Concat|Part)\b/);
+    execFileSync("dotnet",["run","--project","Example.csproj","-c","Release"],{cwd,timeout:90000});
 });

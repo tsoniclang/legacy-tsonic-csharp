@@ -10,9 +10,21 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 internal sealed class Fields(SemanticModel model, int position)
 {
+    readonly List<(int Index, IMethodSymbol Method)> calls = new();
+
     static void Main(string[] paths)
     {
+        if (paths is ["--identifiers"])
+        {
+            var chars = new char[char.MaxValue + 1];
+            for (int i = 0; i < chars.Length; i++)
+                chars[i] = SyntaxFacts.IsIdentifierStartCharacter((char)i) ? '1' :
+                    SyntaxFacts.IsIdentifierPartCharacter((char)i) ? '2' : '0';
+            Console.Write(chars);
+            return;
+        }
         var request = Console.In.ReadToEnd().Split('\0');
+        if (paths is ["--sources"]) { Sources(request); return; }
         var projects = request[..^2].Select(text => new Scope(text)).ToArray();
         var references = Directory.GetFiles(paths[0], "*.dll")
             .Select(path => (MetadataReference)MetadataReference.CreateFromFile(path)).ToList();
@@ -26,20 +38,99 @@ internal sealed class Fields(SemanticModel model, int position)
             return trees[0];
         }).ToArray();
         app.Add(request[^2], "generated/Types0.cs");
-        var query = app.Add("namespace Tsonic.Generated; internal class __TsonicQueries { void Here() { } }", "");
+        var query = app.Add("namespace Tsonic.Runtime; internal class __TsonicQueries { void Here() { } }", "");
         var program = app.Compile(projects.ToDictionary(scope => scope.Path), references);
         var site = query.GetRoot().DescendantNodes().OfType<BlockSyntax>().Single().OpenBraceToken.Span.End;
         var reader = new Fields(program.GetSemanticModel(query), site);
-        foreach (var line in request[^1].Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        var lines = request[^1].Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        var answers = new string[lines.Length];
+        for (int i = 0; i < lines.Length; i++)
         {
-            var row = line.Split('\t');
-            Console.WriteLine(row[3] == "namespace" ? Namespace(inputs[int.Parse(row[0])], row[2]) : reader.Inspect(row));
+            var row = lines[i].Split('\t');
+            answers[i] = row[3] == "namespace" ? Namespace(inputs[int.Parse(row[0])], row[2]) : reader.Inspect(row, i);
         }
+        reader.BindCalls(answers);
+        foreach (var answer in answers) Console.WriteLine(answer);
+    }
+
+    static void Sources(string[] request)
+    {
+        var app = new Scope(request[0]);
+        var imports = JsonSerializer.Deserialize<string[]>(request[1]).ToHashSet(StringComparer.Ordinal);
+        var trees = new List<SyntaxTree>();
+        var raw = new Dictionary<SyntaxTree, string>();
+        foreach (var path in app.Files)
+        {
+            var bytes = File.ReadAllBytes(path);
+            using var text = new StreamReader(new MemoryStream(bytes));
+            var tree = app.Add(text.ReadToEnd(), path);
+            trees.Add(tree);
+            if (imports.Contains(path) && tree.GetRoot().DescendantTokens().Any(t => t.IsKind(SyntaxKind.UnsafeKeyword)))
+                raw.Add(tree, Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes)));
+        }
+        var refs = request.Skip(2).Select(path => (MetadataReference)MetadataReference.CreateFromFile(path)).ToList();
+        var program = app.Compile(new(), refs);
+        program = program.WithOptions(program.Options.WithDeterministic(true));
+        CSharpCompilation isolated = null;
+        string rawImage = "";
+        if (raw.Count != 0)
+        {
+            var stamp = System.Text.Encoding.UTF8.GetBytes(string.Join("\n", raw.Values));
+            var name = "Tsonic.Raw." + Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(stamp));
+            isolated = program.RemoveSyntaxTrees(trees.Where(t => !raw.ContainsKey(t)))
+                .WithAssemblyName(name).WithOptions(program.Options.WithAllowUnsafe(true));
+            rawImage = Image(isolated, true);
+            if (rawImage == null) return;
+            program = program.RemoveSyntaxTrees(raw.Keys).AddReferences(isolated.ToMetadataReference());
+        }
+        var image = Image(program, false);
+        if (image == null) return;
+        Console.WriteLine(image);
+        Console.WriteLine(rawImage);
+        foreach (var tree in trees)
+        {
+            var selected = raw.TryGetValue(tree, out var digest) ? isolated : program;
+            var model = selected.GetSemanticModel(tree);
+            var types = tree.GetRoot().DescendantNodes(n => n is CompilationUnitSyntax or BaseNamespaceDeclarationSyntax or TypeDeclarationSyntax)
+                .Where(n => n is BaseTypeDeclarationSyntax or DelegateDeclarationSyntax)
+                .Select(node => model.GetDeclaredSymbol(node)).OfType<INamedTypeSymbol>();
+            Console.WriteLine(digest + "\t" + string.Join("\t", types.Select(PublicName).Where(name => name != null).Distinct()));
+        }
+    }
+
+    static string Image(CSharpCompilation program, bool raw)
+    {
+        using var image = new MemoryStream();
+        var result = program.Emit(Stream.Null, metadataPEStream: image,
+            options: new Microsoft.CodeAnalysis.Emit.EmitOptions(includePrivateMembers: false));
+        if (result.Success) return Convert.ToHexString(image.ToArray());
+        Console.WriteLine("error");
+        if (raw) Console.WriteLine("An isolated raw source cannot depend on types from the consuming application.");
+        foreach (var error in result.Diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error))
+            Console.WriteLine(error);
+        return null;
+    }
+
+    static string PublicName(INamedTypeSymbol type)
+    {
+        string name = type.MetadataName;
+        while (true)
+        {
+            if (type.DeclaredAccessibility != Accessibility.Public) return null;
+            if (type.ContainingType == null) break;
+            type = type.ContainingType;
+            name = type.MetadataName + "+" + name;
+        }
+        for (var ns = type.ContainingNamespace; !ns.IsGlobalNamespace; ns = ns.ContainingNamespace)
+            name = ns.MetadataName + "." + name;
+        return name;
     }
 
     sealed class Scope
     {
         readonly CSharpParseOptions options;
+        readonly NullableContextOptions nullable;
+        readonly bool overflow;
         readonly List<SyntaxTree> trees = new();
         public readonly string Path;
         public readonly string[] Files;
@@ -56,6 +147,8 @@ internal sealed class Fields(SemanticModel model, int position)
             var root = document.RootElement;
             var sdk = root.GetProperty("sdk");
             var properties = sdk.GetProperty("Properties");
+            Enum.TryParse(Value(properties, "Nullable"), true, out nullable);
+            bool.TryParse(Value(properties, "CheckForOverflowUnderflow"), out overflow);
             var items = sdk.GetProperty("Items");
             Path = root.GetProperty("path").GetString();
             Files = root.GetProperty("files").EnumerateArray().Select(x => x.GetString()).Distinct().ToArray();
@@ -110,7 +203,7 @@ internal sealed class Fields(SemanticModel model, int position)
             }
             var name = System.IO.Path.GetFileNameWithoutExtension(Path);
             result = CSharpCompilation.Create(name, trees, framework.Concat(closure),
-                new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+                new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, checkOverflow: overflow, nullableContextOptions: nullable));
             reference = result.ToMetadataReference();
             active = false;
             return result;
@@ -134,9 +227,9 @@ internal sealed class Fields(SemanticModel model, int position)
         return model.GetSpeculativeTypeInfo(position, syntax, SpeculativeBindingOption.BindAsTypeOrNamespace).Type;
     }
 
-    string Inspect(string[] row)
+    string Inspect(string[] row, int index)
     {
-        if (row[3] is "static" or "instance" or "new") return Operation(row);
+        if (row[3] is "static" or "instance" or "new") return Operation(row, index);
         return Compare(Bind(row[0]) as INamedTypeSymbol, row, Bind(row[2]));
     }
 
@@ -157,7 +250,7 @@ internal sealed class Fields(SemanticModel model, int position)
         return SymbolEqualityComparer.Default.Equals(x,y);
     }
 
-    string Operation(string[] row)
+    string Operation(string[] row, int index)
     {
         var create = row[3] == "new";
         var shared = row[3] == "static";
@@ -177,13 +270,58 @@ internal sealed class Fields(SemanticModel model, int position)
             if (symbol.IsStatic != shared || symbol.Arity != arguments.Length || symbol.DeclaredAccessibility != Accessibility.Public) continue;
             var selected = arguments.Length == 0 ? symbol : symbol.Construct(arguments);
             var (cost, issue) = Check(selected, row);
-            if (cost == 0) return "";
+            if (cost == 0)
+            {
+                if (selected.IsGenericMethod || owner.IsGenericType) calls.Add((index, selected));
+                return "";
+            }
             if (cost >= best) continue;
             best = cost;
             error = issue;
         }
         if (error != null) return error;
         return $"missing public {(shared ? "static" : "instance")} member {ownerText}.{name}";
+    }
+
+    // Construct substitutes type arguments without testing the constraints.
+    // Bind the selected calls together in one syntax tree. Never emit or run it.
+    static string Call(IMethodSymbol method, int index)
+    {
+        static string Type(ITypeSymbol type) => type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+        var owner = Type(method.ContainingType);
+        var inputs = method.Parameters.Select(p => $"{Type(p.Type)} p{p.Ordinal}");
+        var values = method.Parameters.Select(p => (p.RefKind == RefKind.Ref ? "ref " : "") + $"p{p.Ordinal}");
+        var generic = method.IsGenericMethod ? "<" + string.Join(",", method.TypeArguments.Select(Type)) + ">" : "";
+        var target = method.MethodKind == MethodKind.Constructor ? "new " + owner :
+            (method.IsStatic ? owner : $"default({owner})") + ".@" + method.Name + generic;
+        return $"static void C{index}({string.Join(",",inputs)}) {{ {target}({string.Join(",",values)}); }}";
+    }
+
+    void BindCalls(string[] answers)
+    {
+        if (calls.Count == 0) return;
+        var body = string.Join("\n", calls.Select(c => Call(c.Method, c.Index)));
+        var source = $"namespace Tsonic.Runtime; internal class __TsonicQueries {{\n{body}\n}}";
+        var tree = CSharpSyntaxTree.ParseText(source, (CSharpParseOptions)model.SyntaxTree.Options);
+        var program = ((CSharpCompilation)model.Compilation).ReplaceSyntaxTree(model.SyntaxTree, tree);
+        var result = program.GetSemanticModel(tree);
+        foreach (var issue in result.GetDiagnostics())
+        {
+            if (issue.Severity != DiagnosticSeverity.Error) continue;
+            int line = issue.Location.GetLineSpan().StartLinePosition.Line;
+            if (line < 1 || line > calls.Count) throw new InvalidDataException(issue.ToString());
+            int index = calls[line - 1].Index;
+            if (answers[index].Length == 0) answers[index] = issue.Id + " " + issue.GetMessage().ReplaceLineEndings(" ");
+        }
+        var statements = tree.GetRoot().DescendantNodes().OfType<ExpressionStatementSyntax>().ToArray();
+        if (statements.Length != calls.Count) throw new InvalidDataException("Incomplete closed call query");
+        foreach (var (call, statement) in calls.Zip(statements))
+        {
+            if (answers[call.Index].Length != 0) continue;
+            var bound = result.GetSymbolInfo(statement.Expression).Symbol;
+            if (bound?.OriginalDefinition.ToDisplayString() != call.Method.OriginalDefinition.ToDisplayString())
+                answers[call.Index] = "closed call does not bind to " + call.Method.ToDisplayString();
+        }
     }
 
     (int, string) Check(IMethodSymbol method, string[] row)

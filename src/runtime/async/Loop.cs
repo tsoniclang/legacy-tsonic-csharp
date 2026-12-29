@@ -3,11 +3,11 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
-using Register = System.Action<System.Action, System.Action, System.Func<System.Exception,bool>, System.Func<System.Exception,bool>>;
+using Register = System.Action<System.Action, System.Action>;
 
-namespace Tsonic.Generated;
+namespace Tsonic.Runtime;
 
-internal sealed class Loop : SynchronizationContext, IServiceProvider
+internal sealed partial class Loop : SynchronizationContext, IServiceProvider
 {
     private readonly CancellationTokenSource ending = new();
     private readonly CancellationToken end;
@@ -16,9 +16,7 @@ internal sealed class Loop : SynchronizationContext, IServiceProvider
 
     private Action? beforeExit;
     private Action? exit;
-    private Func<Exception,bool>? uncaught;
-    private Func<Exception,bool>? rejection;
-    private bool shuttingDown;
+    private Fault? failure;
     private bool exiting;
     private bool notifying;
 
@@ -31,15 +29,13 @@ internal sealed class Loop : SynchronizationContext, IServiceProvider
         return null;
     }
 
-    private void Install(Action before, Action last, Func<Exception,bool> error, Func<Exception,bool> rejected)
+    private void Install(Action before, Action last)
     {
         if (current != this || exiting) throw new InvalidOperationException("Registration requires the live program thread");
         if (exit != null) throw new InvalidOperationException("Program lifecycle handlers already registered");
         ArgumentNullException.ThrowIfNull(before);
         ArgumentNullException.ThrowIfNull(last);
-        ArgumentNullException.ThrowIfNull(error);
-        ArgumentNullException.ThrowIfNull(rejected);
-        (beforeExit, exit, uncaught, rejection) = (before, last, error, rejected);
+        (beforeExit, exit) = (before, last);
     }
 
     private void ExitNow(int code)
@@ -57,26 +53,52 @@ internal sealed class Loop : SynchronizationContext, IServiceProvider
         exit?.Invoke();
     }
 
-    private bool Offer(Exception error, bool rejected)
+    static partial void Dispatch(ErrorValue error, bool task, ref bool accepted);
+
+    internal void Report(Fault error, bool task = false)
     {
-        try
-        {
-            if (rejected && rejection?.Invoke(error) == true) return true;
-            if (uncaught?.Invoke(error) == true) return true;
-            shuttingDown = true;
-            if (exit != null) Environment.ExitCode = 1;
-            return false;
-        }
-        catch (Exception problem) when (problem is not OutOfMemoryException)
-        {
-            shuttingDown = true;
-            throw;
-        }
+        bool accepted = false;
+        try { Dispatch(ErrorValue.Hold(error), task, ref accepted); }
+        catch (Exception e) when (Fault.Capture(e, out var refused)) { error = refused; }
+        if (accepted) return;
+        failure = error;
+        Environment.ExitCode = 1;
     }
 
-    internal void Reject(Fault error)
+    internal void Reject(Fault error) => Report(error, true);
+
+    private bool Required()
     {
-        if (!Offer(error, true)) throw error;
+        if (Publications.Count != 0) return true;
+        while (Background.Count != 0)
+        {
+            foreach (var work in Background)
+            {
+                var gate = work.Current;
+                while (gate?.Child is Flow child) gate = child.Current;
+                if (gate is not Registration { HasQuestion: true }) return true;
+            }
+            if (Ask() is bool answer) return answer;
+        }
+        return false;
+    }
+
+    // A live question can change the set. Do not hold an iterator over a call.
+    private bool? Ask()
+    {
+        var pending = new List<Flow>(Background);
+        foreach (var work in pending)
+        {
+            if (!Background.Contains(work)) continue;
+            var gate = work.Current;
+            while (gate?.Child is Flow child) gate = child.Current;
+            if (gate == null || gate.Referenced && Background.Contains(work)) return true;
+        }
+        if (Publications.Count != 0) return true;
+        int remaining = 0;
+        foreach (var work in pending)
+            if (Background.Contains(work)) remaining++;
+        return remaining == Background.Count ? false : null;
     }
 
     private void Drain(Action entry)
@@ -87,8 +109,9 @@ internal sealed class Loop : SynchronizationContext, IServiceProvider
             try
             {
                 if (first) { first = false; entry(); }
-                if (shuttingDown) return;
-                bool required = Background.Count != 0 || Publications.Count != 0;
+                if (failure != null) throw failure;
+                bool required = Required();
+                if (failure != null) throw failure;
                 if (exiting && !required) return;
                 if (Events.Next(required))
                 {
@@ -105,9 +128,9 @@ internal sealed class Loop : SynchronizationContext, IServiceProvider
                 try { beforeExit(); }
                 finally { notifying = false; }
             }
-            catch (Exception e) when (!shuttingDown && e is not OutOfMemoryException)
+            catch (Exception e) when (failure == null && Fault.Capture(e, out var fault))
             {
-                if (!Offer(e, false)) throw;
+                Report(fault);
             }
         }
     }
@@ -131,7 +154,12 @@ internal sealed class Loop : SynchronizationContext, IServiceProvider
     }
 
     [ThreadStatic] private static Loop? current;
-    internal new static Loop Current => current ?? throw new InvalidOperationException("Dispatcher required");
+    internal new static Loop Current => current ?? throw new InvalidOperationException("Call this entry inside Host.Run");
+    internal void CheckContext()
+    {
+        if (SynchronizationContext.Current != this)
+            throw new InvalidOperationException("Restore the Host.Run synchronization context before calling this entry");
+    }
     internal readonly Events Events = new();
     internal readonly Dictionary<Flow, Action> Publications = new();
     internal readonly HashSet<Flow> Background = new();
@@ -188,11 +216,13 @@ internal sealed class Loop : SynchronizationContext, IServiceProvider
     // accepted callback failure must not unwind the entry's own wait.
     private void Pump()
     {
+        if (failure != null) throw failure;
         try { Events.Next(); }
-        catch (Exception e) when (!shuttingDown && e is not OutOfMemoryException)
+        catch (Exception e) when (failure == null && Fault.Capture(e, out var fault))
         {
-            if (!Offer(e, false)) throw;
+            Report(fault);
         }
+        if (failure != null) throw failure;
     }
 
     internal void Join(Flow main)

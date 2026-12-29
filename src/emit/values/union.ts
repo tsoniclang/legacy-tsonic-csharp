@@ -6,10 +6,11 @@ import type { OperationId } from "@core/operations/operation";
 import type { Widen } from "@core/operations/build";
 import type { Test } from "@core/operations/compute";
 import type { Program } from "@program/rows/program";
+import { descriptorConversion } from "../../layout/view.js";
 import { armTag, tagged } from "../../layout/union.js";
 import { armType, storage } from "../../layout/shape.js";
 import { projection } from "./place.js";
-import { Member, Reference, Aggregate, ArmTest, Literal, Widening } from "../../tree/expression.js";
+import { Member, Reference, Aggregate, ArmTest, localLiteral, Widening } from "../../tree/expression.js";
 import { Assign } from "../../tree/statement.js";
 import { Type } from "../../tree/type.js";
 import { operand, argumentValue } from "../slots/operand.js";
@@ -36,7 +37,7 @@ export function test(shapes: Shapes, rows: Body, operation: Test): Assign | null
         check.tags.add(armTag(program, type));
         if (type.same(place.type)) matches = true;
     }
-    if (!tagged(program, place.type)) return new Assign(operation.result.position, new Literal(new Type("bool"), 0, matches ? 1 : 0));
+    if (!tagged(program, place.type)) return new Assign(operation.result.position, localLiteral(new Type("bool"), 0, matches ? 1 : 0));
     return new Assign(operation.result.position, move(check));
 }
 
@@ -46,8 +47,10 @@ export function widenValue(shapes: Shapes, code: Verified, id: OperationId, oper
     const access = closed.access;
     let source = argumentValue(shapes, operation.value, access.read());
     if (source === null) return null;
+    const descriptor = descriptorConversion(program, closed.from, closed.to);
     if (access.read()) {
         if (!is<Reference>(source)) return null;
+        if (descriptor) return new Assign(operation.result.position, move(source));
         if (tagged(program, closed.to)) {
             if (!tagged(program, closed.from)) {
                 source.arm = armTag(program, closed.from);
@@ -66,12 +69,12 @@ export function widenValue(shapes: Shapes, code: Verified, id: OperationId, oper
             source.fields.add(new Member("a", armTag(program, single)));
         } else source.fields.add(projection(arm));
         let narrow = new Assign(operation.result.position, move(source));
-        narrow.bind = !arm.scalar && arm.keyword !== "Binding";
+        narrow.bind = !arm.scalar && arm.keyword !== "global::Tsonic.Runtime.Binding";
         return move(narrow);
     }
     if (!access.owned()) return null;
     const owns = storage(shapes, closed.to);
-    if (closed.from.same(closed.to)) {
+    if (descriptor || closed.from.same(closed.to)) {
         if (owns && is<Reference>(source)) source.take = true;
         let same = new Assign(operation.result.position, move(source));
         same.install = owns;

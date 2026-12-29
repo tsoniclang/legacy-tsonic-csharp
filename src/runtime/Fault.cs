@@ -1,17 +1,17 @@
 #nullable enable
 using System;
 
-namespace Tsonic.Generated;
+namespace Tsonic.Runtime;
 
-// One immutable claim belongs to the exception throughout its managed
-// lifetime. Reads may outlive the exception, so each receives a claim.
-internal sealed class Fault : Exception
+internal sealed partial class Fault : Exception
 {
     internal readonly record struct Site(uint Body, uint Operation, string Path, uint Line, uint Column);
     internal Site? Origin { get; private init; }
-    private Text message;
+    private readonly Text message;
 
-    internal static Fault At(Site origin, string text) => new(text) { Origin = origin };
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal static Fault At(uint site, string text) => new(text, site);
+    private Fault(string text, uint site) : this(text) { Origin = M0.CheckSite(site); }
 
     // The filter runs before unwinding a provider's finally blocks.
     internal static bool Capture(Exception error, out Fault saved)
@@ -21,24 +21,12 @@ internal sealed class Fault : Exception
         return true;
     }
 
-    internal Fault(Text owned, Exception? cause = null) : base(null, cause) { message = owned; }
+    internal Fault(Text owned, Exception? cause = null, uint? site = null) : base(null, cause)
+    {
+        message = owned;
+        if (site.HasValue) Origin = M0.CheckSite(site.Value);
+    }
     internal Fault(string value) : this(Text.Import(value)) {}
-    ~Fault() { message.End(); }
-
-    internal Text Read()
-    {
-        var value = message.Copy();
-        GC.KeepAlive(this);
-        return value;
-    }
-
-    public override string Message
-    {
-        get
-        {
-            var value = Text.Export(message);
-            GC.KeepAlive(this);
-            return value;
-        }
-    }
+    internal Text Read() => message;
+    public override string Message => Text.Export(message);
 }

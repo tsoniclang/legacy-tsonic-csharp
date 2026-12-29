@@ -1,11 +1,12 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.Threading.Tasks;
 
-namespace Tsonic.Generated;
+namespace Tsonic.Runtime;
 
 internal class Producer<T, Policy> : Execution<Unit, PlainItems<Unit>>, Source<T>
-    where T : unmanaged where Policy : struct, ReleaseItem<T>
+    where T : struct where Policy : struct, ReleaseItem<T>
 {
     private readonly Park park;
     private bool offered;
@@ -70,17 +71,95 @@ internal class Producer<T, Policy> : Execution<Unit, PlainItems<Unit>>, Source<T
     }
 }
 
-internal sealed class Advance<T> : Gate where T : unmanaged
+// The CLR owns the iterator state. Only a wait in the generated body
+// can keep a move pending. That wait is registered on this Flow.
+internal abstract class AsyncIterator<T> : Flow, Source<T> where T : struct
+{
+    private IAsyncEnumerator<T>? iterator;
+    private ValueTask<bool> move;
+    private bool reading;
+    public Flow Worker => this;
+    internal override bool Ready => !reading || move.IsCompleted;
+    protected abstract IAsyncEnumerator<T> Produce();
+    internal Cursor<T> Start() => new(this);
+
+    private ValueTask<bool> BeginMove()
+    {
+        if (reading) throw new InvalidOperationException("Overlapping advance");
+        iterator ??= Produce();
+        return iterator.MoveNextAsync();
+    }
+
+    private bool Result(ValueTask<bool> next, out T item)
+    {
+        bool more = next.GetAwaiter().GetResult();
+        item = more ? iterator!.Current : default;
+        return more;
+    }
+
+    // A native request takes the answer now or leaves the one move
+    // with this producer for its pending gate or close.
+    internal bool Step(out T item, out bool pending)
+    {
+        var next = BeginMove();
+        pending = !next.IsCompleted;
+        if (!pending) return Result(next, out item);
+        move = next;
+        reading = true;
+        item = default;
+        return false;
+    }
+
+    public void Request()
+    {
+        move = BeginMove();
+        reading = true;
+    }
+
+    public bool Read(out T item)
+    {
+        if (!reading || !move.IsCompleted) throw new InvalidOperationException("No completed move");
+        reading = false;
+        return Result(move, out item);
+    }
+
+    void Source<T>.Close() => Close();
+    internal override void Finish() => Read(out _);
+
+    internal override Fault? Discard(bool interrupted)
+    {
+        if (iterator == null) return null;
+        if (reading)
+        {
+            // If the wait was interrupted, its close has run through
+            // the iterator already. Observe that move before disposal.
+            try { if (!Read(out _)) return null; }
+            catch (Closed close) { return close.Failure; }
+            catch (Fault error) { return interrupted ? error : null; }
+        }
+        Interrupted = true;
+        try
+        {
+            var end = iterator.DisposeAsync();
+            if (!end.IsCompleted) throw new InvalidOperationException("Suspension during close");
+            end.GetAwaiter().GetResult();
+            return null;
+        }
+        catch (Fault error) { return error; }
+    }
+}
+
+internal sealed class Advance<T> : Gate where T : struct
 {
     private Cursor<T> cursor;
     private readonly Source<T> source;
     private readonly Flow child;
 
-    internal Advance(Flow owner, Cursor<T> cursor, Source<T> source) : base(owner)
+    internal Advance(Flow owner, Cursor<T> cursor, Source<T> source, Flow child) : base(owner)
     {
         this.cursor = cursor;
         this.source = source;
-        child = source.Worker ?? throw new InvalidOperationException();
+        this.child = child;
     }
 
     public Advance<T> GetAwaiter() => this;

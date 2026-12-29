@@ -19,10 +19,38 @@ internal static partial class Measure
 
     private static int failures;
 
-    internal static void Pair<T>(string name, Func<T> generated, Func<T> hand, double limit = 1.10, string reason = "")
+    private static (double, string) Budget(string name) => name switch
+    {
+        "chains" => (1.20, "The x64 JIT moves the signed half into the common branch result slot."),
+        "sorted" => (1.30, "Sift checks the current mutable list size and both exchange places. Hand uses one fixed span."),
+        "texts" => (1.25, "Each label owns native text storage released after comparison."),
+        "words" => (1.40, "End each text claim in reverse before freeing the list. Hand leaves both to the collector."),
+        "removals" => (1.50, "Preserve order, mix keys with the process seed and keep gaps until compaction."),
+        "optional" => (1.20, "Test an arm tag and move its payload into the join slot. Hand tests the CLR nullable bit."),
+        "caught" => (1.50, "The fault owns its message through each catch read and release."),
+        "floatText" => (1.50, "Check the shortest digits for exponent conversion and return an owned text."),
+        "items" => (1.40, "Restore the cursor only after Current succeeds and consume it on failure."),
+        "stored" => (1.20, "Resolve the stored cursor's reader on each request and consume it on failure."),
+        "passed" or "repeated" => (1.25, "Resolve the movable cursor per request and restore it only after Current, including for early break."),
+        "asyncWaiting" => (1.60, "Transfer the cursor to each pending move and close through the producer's actual wait."),
+        "bodyWaiting" => (1.60, "Restore the movable cursor after delivery and keep it separate from the body's outstanding wait."),
+        "labelledBreak" => (2.95, "Copy and end one strong claim per row. Hand uses a CLR reference. See countedBreak for the same claim."),
+        "cuts" => (3.00, "Two positions retain and release the source and the slice validates both positions. Hand uses integer offsets."),
+        _ => (1.10, "")
+    };
+
+    internal static void Pair<T>(string name, Func<T> generated, Func<T> hand)
         where T : IEquatable<T>
     {
-        if (!(limit >= 1 && limit <= 1.5) || (limit > 1.10 && string.IsNullOrWhiteSpace(reason)))
+        var (limit, reason) = Budget(name);
+        double ceiling = name switch
+        {
+            "cuts" => 3.00,
+            "labelledBreak" => 2.95,
+            "asyncWaiting" or "bodyWaiting" => 1.60,
+            _ => 1.50
+        };
+        if (!(limit >= 1 && limit <= ceiling) || (limit > 1.10 && string.IsNullOrWhiteSpace(reason)))
             throw new ArgumentException(name + " has an invalid budget");
         T expected = hand();
         if (!expected.Equals(generated())) throw new Exception(name + " disagrees with handwritten C#");

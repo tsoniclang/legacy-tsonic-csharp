@@ -1,13 +1,15 @@
+import type { TypeId } from "@types/rows/type-rows";
+import { fieldMember } from "../../tree/expression.js";
 import type { Shapes } from "../../layout/size.js";
 import type { Type } from "../../tree/type.js";
 import { Id } from "@base/identity/id";
 import type { Body } from "@core/bodies/body";
 import type { Program } from "@program/rows/program";
 import { loan, carried } from "../../layout/loan.js";
-import { armType } from "../../layout/shape.js";
+import { armType, sequenceType } from "../../layout/shape.js";
 import { armTag } from "../../layout/union.js";
 import { ScalarConstant } from "@core/storage/constant";
-import { SharedStep, PayloadStep, EntryStep, ElementStep, ArmStep, FieldStep, TargetStep, type PlaceId } from "@core/storage/place";
+import { SharedStep, ElementStep, ArmStep, FieldStep, TargetStep, type PlaceId } from "@core/storage/place";
 import type { Slot } from "@core/storage/slot";
 import { identity, fieldAt } from "../../layout/class.js";
 import { Member, Reference } from "../../tree/expression.js";
@@ -45,9 +47,8 @@ export function placeValue(shapes: Shapes, rows: Body, id: PlaceId): Reference |
             type = step.type;
             continue;
         }
-        if (is<PayloadStep>(step)) { value.fields.add(new Member("Data", null)); type = step.type; continue; }
-        if (is<EntryStep>(step) || is<ElementStep>(step)) {
-            const member = is<EntryStep>(step) ? entry(step) : element(program, step);
+        if (is<ElementStep>(step)) {
+            const member = indexed(shapes, type, step);
             if (member === null) return null;
             value.fields.add(member);
             type = step.type;
@@ -61,7 +62,7 @@ export function placeValue(shapes: Shapes, rows: Body, id: PlaceId): Reference |
         }
         if (!is<FieldStep>(step)) return null;
         if (identity(program, type)) value.fields.add(new Member("object", type.position));
-        value.fields.add(new Member("f", step.position));
+        value.fields.add(fieldMember(type.position, step.position));
         const content = fieldAt(program, type, step.position).content;
         lent = loan(program, step.type, content.read());
         value.borrowed = carried(program, step.type, content.read()) && !content.owned();
@@ -70,12 +71,6 @@ export function placeValue(shapes: Shapes, rows: Body, id: PlaceId): Reference |
     }
     value.descriptor = lent;
     return move(value);
-}
-
-function entry(step: EntryStep): Member {
-    let access = new Member(step.key ? "KeyAt" : "ValueAt", null);
-    access.index = step.entry.position;
-    return access;
 }
 
 export function projection(type: Type): Member {
@@ -91,7 +86,7 @@ function element(program: Program, step: ElementStep): Member | null {
     else {
         const constant = program.value(index);
         if (!is<ScalarConstant>(constant)) return null;
-        member.index = constant.value.bits.low;
+        member.index = constant.value.bits.word3;
     }
     return member;
 }
@@ -107,9 +102,18 @@ function common(shapes: Shapes, rows: Body, step: SharedStep, lent: boolean, val
         let member = new Member("common", armTag(program, row.member));
         if (identity(program, row.member)) member.payload = row.member.position;
         member.index = index;
+        member.product = row.member.position;
         if (lent) member.armType = armType(shapes, row.member);
         value.fields.add(member);
     }
     value.fields.add(new Member("selected", null));
     return true;
+}
+
+function indexed(shapes: Shapes, type: TypeId, step: ElementStep): Member | null {
+    let member = element(shapes.program, step);
+    if (member === null) return null;
+    const sequence = sequenceType(shapes, type);
+    if (sequence !== null) member.inline = !sequence.inlineStorage.isEmpty;
+    return member;
 }

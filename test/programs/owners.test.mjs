@@ -295,7 +295,7 @@ export function main(): void {
 });
 
 test("a synchronously returned task is joined and a nested result is consumed separately", () => {
-    run(`async function number(): Promise<int32> { return 7; }
+    run(`async function number(): Task<int32> { return 7; }
 async function nested(): Task<Task<int32>> { return number(); }
 async function verify(): Task<void> {
     const inner = await nested();
@@ -345,7 +345,9 @@ export function main(): void {
 `);
     const code = moduleSource(cwd);
     assert.match(code, /IEnumerator<int> Items\d+\(/);
-    assert.equal(code.match(/\.MoveNext\(out var turn/g)?.length, 3);
+    assert.equal(code.match(/\.MoveNext\(out turn/g)?.length, 3);
+    assert.equal(code.match(/\.Step\(out turn/g)?.length, 3);
+    assert.equal(code.match(/finally \{ if \(!more\d+\) v\d+\.End\(\); \}/g)?.length, 3);
     assert.doesNotMatch(code, /!\.Current;/);
     assert.match(code, /v\d+\.End\(\);/);
 });
@@ -384,7 +386,7 @@ export function main(): void {
     if ("😀".replaceAll(/(?:)/, "-") !== "-😀-") throw new Error("advance");
     if ("aa".replaceAll(/a/, "$1") !== "$1$1") throw new Error("literal");
     if ("abc".replaceAll(/\w/, mark) !== "abc") throw new Error("rewrite");
-    if ("😀".split(/(?:)/).count !== 1) throw new Error("split");
+    if ("😀".split(/(?:)/).count !== 1 || "a,b".split(/(,)/).join("|") !== "a|b") throw new Error("split");
     let count: uint32 = 0;
     for (const part of /(?:)/.findAll("😀")) {
         if (part.text !== "") throw new Error("empty");

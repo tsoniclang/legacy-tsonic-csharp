@@ -1,17 +1,14 @@
+import { MachineTarget, ErrorAction, ListAction, SliceAction, ReplaceValue, ScalarUnit, validMachineShape } from "@core/operations/machine";
 import type { Shapes } from "../../layout/size.js";
 import { loan, lend, carried } from "../../layout/loan.js";
-import { textCall } from "../values/text.js";
-import { mapCall } from "./map.js";
 import { listCall } from "./list.js";
 import { storage } from "../../layout/shape.js";
 import { Id } from "@base/identity/id";
 import type { Body } from "@core/bodies/body";
-import { unknownCall } from "../values/unknown.js";
-import { builtUnknown, builtError, builtErrorText } from "@types/builtins/operations";
+import { builtErrorText } from "@types/builtins/operations";
 import type { Routine } from "../../tree/routine.js";
-import { patternCall } from "../values/pattern.js";
-import { createError, resourceCall } from "../values/shared.js";
 import { valueCall } from "./closure.js";
+import { type Constant, ScalarConstant } from "@core/storage/constant";
 import type { Slot } from "@core/storage/slot";
 import type { CallSignature } from "@core/storage/signature";
 import type { Alternatives } from "../../layout/view.js";
@@ -19,28 +16,26 @@ import { SlotTarget, ValueTarget, BuiltInTarget, type Call } from "@core/operati
 import type { InstanceKey, ExternalKey } from "@core/storage/key";
 import type { Program } from "@program/rows/program";
 import { mode } from "../slots/variable.js";
-import { Reference, Invoke, TextCall } from "../../tree/expression.js";
+import { Reference, Invoke, MachineUnit, TextCall } from "../../tree/expression.js";
 import { Assign } from "../../tree/statement.js";
 import { argumentValue, whole } from "../slots/operand.js";
 
 export function call(shapes: Shapes, rows: Body, operation: Call, routine: Routine, choices: Alternatives): Assign | null {
     const program: borrow<Program> = shapes.program;
     const target = operation.target;
-    if (is<ValueTarget>(target)) return valueCall(shapes, rows, operation, target);
+    if (is<MachineTarget>(target)) {
+        if (!validMachineShape(target, program.types.carrier(target.type), operation.inputs.count)) return null;
+        const op = target.operation;
+        if (is<ListAction | SliceAction>(op)) return listCall(shapes, rows, operation, op);
+        if (is<ReplaceValue>(op)) return exchange(shapes, rows, operation, routine);
+        const result = operation.result;
+        if (result === null || !is<ScalarUnit | ErrorAction>(op)) return null;
+        const input = whole(shapes, rows.taken(rows.at(operation.inputs, 0)));
+        return input === null ? null : new Assign(result.position, new MachineUnit(target, move(input)));
+    }
+    if (is<ValueTarget>(target)) return valueCall(shapes, rows, operation, target, choices);
     if (is<BuiltInTarget>(target)) {
-        if (target.operation.family.same(builtUnknown.family)) return unknownCall(shapes, rows, operation, target, routine);
-        if (target.operation.replaces()) return exchange(shapes, rows, operation, routine);
-        if (target.operation.same(builtError)) return createError(shapes, rows, operation, false);
-        if (target.operation.same(builtErrorText)) return createError(shapes, rows, operation, true);
-        const resource = resourceCall(shapes, rows, operation, target.operation, routine);
-        if (resource !== null) return move(resource);
-        const pattern = patternCall(shapes, rows, operation, target.operation);
-        if (pattern !== null) return move(pattern);
-        const text = textCall(shapes, rows, operation, target);
-        if (text !== null) return move(text);
-        const list = listCall(shapes, rows, operation, target.operation);
-        if (list !== null) return move(list);
-        return mapCall(shapes, rows, operation, target);
+        return target.operation.same(builtErrorText) ? readError(shapes, rows, operation) : null;
     }
     if (is<SlotTarget>(target)) {
         const receiver = rows.taken(rows.at(operation.inputs, 0));
@@ -72,7 +67,8 @@ function invokeCall(shapes: Shapes, rows: Body, operation: Call, signature: Call
     for (let i: uint32 = invoke.slot === null ? 0 : 1; i < operation.inputs.count; i += 1) {
         const argument = rows.taken(rows.at(operation.inputs, i));
         const input = program.input(program.at(signature.inputs, i));
-        let value = argumentValue(shapes, argument, input.content.read());
+        const literal = is<Id<Constant>>(argument) && is<ScalarConstant>(program.value(argument));
+        let value = argumentValue(shapes, argument, input.content.read() && !literal);
         if (value === null) return null;
         if (is<Reference>(value) && input.content.owned() && storage(shapes, input.type)) value.take = true;
         const descriptor = loan(program, input.type, input.content.read());
@@ -107,4 +103,15 @@ function exchange(shapes: Shapes, rows: Body, call: Call, routine: Routine): Ass
     let assign = new Assign(result.position, move(value));
     assign.install = managed;
     return move(assign);
+}
+
+function readError(shapes: Shapes, rows: Body, operation: Call): Assign | null {
+    const result = operation.result;
+    if (result === null || operation.inputs.count !== 1) return null;
+    let value = whole(shapes, rows.taken(rows.at(operation.inputs, 0)));
+    if (!is<Reference>(value)) return null;
+    let call = new TextCall("Read");
+    call.owner = "global::Tsonic.Runtime.ErrorValue";
+    call.arguments.add(move(value));
+    return new Assign(result.position, move(call));
 }

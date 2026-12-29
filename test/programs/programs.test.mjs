@@ -210,6 +210,14 @@ test("positions, scalar decoding and UTF-8 through optional values", () => {
     const roundtrip = string.fromBytes(bytes);
     const at = source.find("𐀀");
     while (roundtrip === null || roundtrip !== source || at === null || source.offset16(at) !== 1 || (at.code ?? 0) !== 65536) {}
+    const text = " a😀b ".trim();
+    const b = text.at8(5);
+    const end = text.at8(6);
+    if (b === null || end === null || text.offset8(b) !== 5 || text.offset16(b) !== 3 || end !== text.end) throw new Error("boundary");
+    if (text.offset8(end) !== 6 || text.slice(b) !== "b" || "".at8(0) === null || text.at8(7) !== null) throw new Error("end");
+    if (text.at8(2) !== null || text.at8(3) !== null || text.at8(4) !== null || text.at8(4294967295) !== null) throw new Error("interior");
+    try { const foreign = text.offset8(source.end); } catch (e) { return; }
+    throw new Error("foreign offset accepted");
 }
 `);
     execFileSync(process.execPath, [resolve(process.env.TSONIC_CSHARP_COMMAND), "build"], { cwd });
@@ -573,6 +581,20 @@ export function main(): void {
     throw new Error("missing cleanup failure");
 }`);
     execFileSync(process.execPath, [resolve(process.env.TSONIC_CSHARP_COMMAND), "build"], { cwd, timeout: 30000 });
-    assert.match(moduleSource(cwd), /\.MoveNext\(out var turn/);
+    assert.match(moduleSource(cwd), /\.MoveNext\(out turn/);
+    assert.match(moduleSource(cwd), /\.Step\(out turn/);
     execFileSync("dotnet", ["run", "--project", "Example.csproj"], { cwd, timeout: 65000 });
+});
+
+test("right shifts distinguish signed and logical modes at the selected width", () => {
+    const cwd = mkdtempSync(join(tmpdir(), "csharp right shifts "));
+    mkdirSync(join(cwd, "src"));
+    application(cwd);
+    writeFileSync(join(cwd, "tsonic.json"), JSON.stringify({main:"src/main.ts", targets:["csharp"]}));
+    writeFileSync(join(cwd, "src/main.ts"), `function shifts(n: int32): void {
+    if ((n >> 1) !== -1 || (n >>> 1) !== 2147483647) throw new Error("right shift");
+}
+export function main(): void { shifts(-2); }`);
+    execFileSync(process.execPath, [resolve(process.env.TSONIC_CSHARP_COMMAND), "build"], {cwd, timeout:30000});
+    execFileSync("dotnet", ["run", "--project", "Example.csproj"], {cwd, timeout:30000});
 });

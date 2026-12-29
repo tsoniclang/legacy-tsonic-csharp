@@ -32,6 +32,8 @@ Never execute an invalid unchecked address in a release comparison.
 Route AttributePlace by its subject. Function and Method name generated
 methods. Class and Record name layout types. Field names its member,
 Constructor the construction entry and Parameter the selected input.
+A structural alias has no distinct CLR declaration. Use the deprecation
+comment below or refuse a marker that requires one.
 Use member and parameter positions before layout sharing. Refuse an
 unrepresentable destination at the marker site.
 
@@ -51,12 +53,12 @@ Read text as a literal and scalar from its bits.
 | --- | --- |
 | `inline` | Emit `MethodImpl(MethodImplOptions.AggressiveInlining)` on the designated method. It requests inlining. The optimizer controls actual substitution. |
 | `deprecated` | Keep shared use diagnostics. Encode supported obsolescence metadata on the exposed declaration. Use an escaped single-line comment with the subject and message for parameters, structural aliases and their members. Never attach metadata to unrelated identical layouts. |
-| `align` | Check the required power of two, stride, offsets and every placement. Use matching aligned allocation and free for native backing. Allocate reference payloads with AlignedAlloc, rounding the allocation size to its requested alignment, and pair every Owner with AlignedFree. Inline products require proof from a sequential field's natural alignment or an independently aligned backing. Insert a private alignment field when the existing fields underalign a value by up to eight-byte alignment. For stronger requests give each value its own aligned payload and pair Object with FreeObject, including copies and empty values. Packing alone cannot guarantee alignment. Refuse placements without a proof. |
-| `cname` | Use the requested entry point on an ABI-compatible unmanaged export stub when the output supports that export. Check collisions and calling convention. Emit a separate UnmanagedCallersOnly entry using the C calling convention. Require a selected library function, synchronous and nonfailing, taking boolean, integer or float32/64 values and returning one such value or void. A boolean crosses as a byte, nonzero for true on input and exactly zero or one on output. The managed entry continues to call the ordinary method. Publish as a NativeAOT shared library to obtain the symbol. |
+| `align` | Prove the requested alignment at each placement and stride from CLR guarantees. Packing cannot increase base alignment. Report an unsupported request such as 64 on a managed class at the marker with the missing guarantee. Never silently weaken it. Only an existing raw-memory library placement of a reference-free type may use its provider's proven alignment. |
+| `cname` | Use the requested entry point on an ABI-compatible unmanaged export stub when the output supports that export. Check collisions and calling convention. The approved form (core, A-2207, 28 December) is a separate generated C-facing file with UnmanagedCallersOnly, an explicit EntryPoint and CallConvCdecl for a selected explicit cname. No other generated file may use this attribute. Other C callback entries require individual approval and a separate provider boundary. Require a selected library function, synchronous and nonfailing, taking boolean, integer or float32/64 values and returning one such value or void. A boolean crosses as a byte, nonzero for true on input and exactly zero or one on output. The managed entry continues to call the ordinary method. Publish as a NativeAOT shared library to obtain the symbol. |
 | Library attribute | Use the selected metadata constructor on the actual declaration or member. A missing representation, wrong target or inaccessible type is a diagnostic. |
 
-On separately backed products and reference payloads place field-only
-metadata on the actual field in the nested cell at its offset. Access
+Place field-only metadata on the actual typed field in its managed
+declaring type. Access
 that field by ref. Property markers use the accessor. An inline auto-property needs a plain field
 without owner storage or an address. Check every reached use before
 selecting a property. Refuse conflicting destinations on one member in
@@ -67,7 +69,14 @@ source class represented by a struct.
 Use the marker identity and the supplied ordered arguments. Keep
 the argument sites and names of named constants. For
 `attr(deprecated("old"))` use `[Obsolete("old")]` on the selected
-declaration alone. No target overload search. The C# reader retains the assembly
+declaration alone. A managed caller sees an exported wrapper, a public
+record or handle, and projected properties. Preserve the same deprecation
+on each exposed counterpart by closed method or type and field position.
+A re-export keeps it. Equal spellings and equal structural layouts do not
+transfer it. A CLR client must see the message on the selected member and
+no warning on an unrelated one. Implementation hints and native symbols
+belong to the implementation and the ABI stub respectively.
+No target overload search. The C# reader retains the assembly
 and declaring type, constructor signature, attribute destinations, multiplicity,
 writable named arguments and their types. Resolve through provider references.
 Use the shared typed constant arguments and emit fully qualified C# metadata,
@@ -83,12 +92,15 @@ short name. Preserve demand through trimming for the explicitly exposed
 declaration. Check type and field attributes in assembly metadata, conflicting
 applications, repeated closed generic instantiations, foreign libraries,
 unrepresentable placements and absence of runtime attribute calls.
+Compile a client and read its method, type and property metadata.
+For a property-only marker check a scalar write and read, a mutable
+borrow and a conflict with a field-only marker in both orders.
 
 ## 3. CPU vectors
 
 The C# native files of `@tsonic/simd`, `@tsonic/memory` and
-`@tsonic/pointers` belong to their packages in libs. Install the declarations,
-rules and native project as one unit.
+`@tsonic/pointers` belong to their packages in libs. Install the annotated declarations
+and native project as one unit.
 Use the provider id, closed application and static lane argument. Select a fixed
 `System.Runtime.Intrinsics` representation when width, lane order and operation
 match. Keep a stable layout across machines. A machine-dependent width cannot
@@ -100,11 +112,9 @@ The provider in `libs/simd` stores each closed Packed value
 in a generated inline array of the scalar type. The CLR type parameter
 supplies the storage layout. The constructor and each instance call take
 the unsigned width as their final argument. Zero lanes have an empty
-marker and perform no accesses. Widths above 4096 bytes use nint for the provider storage
-argument and one native immutable block with an atomic count preceding
-the contiguous lane bytes. Read, store and arithmetic operate on the lane
-region. A copy adds a claim. A physical end drops it and the last frees
-the block. Use the physical element policy below for a pointer to a vector. Keep counted descriptors out of untyped byte copies.
+marker and perform no accesses. A wider value uses a managed array
+when it exceeds the inline budget of part 2. Keep immutable backing
+private. A physical copy shares it and a write produces a new value.
 Instruction selection belongs to the SIMD package in libs/simd/docs/design.md.
 Use the same ABI for direct Vector128, Vector256 and Vector512 arithmetic
 on matching inline shapes, multiple blocks, scalar tails and scalar fallback.
@@ -135,42 +145,98 @@ initialized control data separately. Check count and byte multiplication before
 allocation. For exhaustion or overflow use part 0, Level and assumptions.
 Only declared provider failures use the ordinary failure route.
 
-Use the C# project and declarations in `libs/memory`. A local generic supplier takes closed unmanaged types as CLR
-type arguments and unsigned static counts as trailing uint arguments.
-For a generic owned plain list using native storage, transfer a by-value
-`(nint,uint)` allocated by NativeMemory. Check address and count without
-reading elements. The list frees storage with NativeMemory.Free.
-Use Fixed arrays below for every native fixed result.
-No package or function name selects
-the adapter. For separately backed elements a supplier must initialize every
-physical descriptor to zero before adoption, even when no source value has
-been written. AdoptZeroed checks the release policy and the ordinary extent
-and address checks. Zero descriptors have no claim. Unfilled storage remains private to the adapter until initialized.
+The memory package owns its explicit raw operations. Use managed array
+results for ordinary lists and fixed storage. Use Memory for a retained
+managed interval and Span for a call-only range. A package adapter
+must never return an address to be freed by ordinary generated code. Unfilled elements stay
+unreadable until initialized and any managed reference starts clear.
+Check the extent before exposing a result. Use the same conversion for
+all suppliers with that contract. Do not infer the adapter by name.
 
-Use the C# project and declarations in `libs/pointers`. Its copyable handle is the supplier's closed nested value type.
-Pass the receiver first to the adapter and call the instance directly.
-Generic slice parameters and results carry `(nint, uint)` by value.
-A range carries only the loan. The generated adapter obtains the original
-native address and length without a copy, pin or signed narrowing.
-Offsets use the pointed-to element stride. A handle factory returning a
-generic file handle over a separately backed element takes two trailing
-managed function pointers, StoredItems<T>.Copy and StoredItems<T>.End.
-An offset preserves both. Use the same physical representation for the
-slice and heap. A read duplicates the claim. A write duplicates before
-ending the old claim, so a write from the same slot is valid. A fixed
-array used as the handle element crosses directly as its descriptor,
-including its inline bytes when present. The adapter
-still ends owned inputs. Prefix copies duplicate each initialized claim,
-and freeing the old block ends each claim including stale slots beyond
-the logical count. These are physical operations on Plain values and
-cannot run user cleanup. Heap descriptor slots start at zero. A flat
-element still uses native byte copies with neither callback. The ordinary shared Heap,
+The storage argument for a retained generic array input is Memory<T>.
+Use the inline width type for by-value inline rows. A new owned buffer
+arrives as T[] and becomes the managed backing after checking the extent.
+Supply ordinary typed static method groups for element copy and release
+where a provider owns nontrivial elements. Never take their addresses.
+
+The pointer package owns physical address arithmetic and any native
+element operations. Use its typed handle for an explicit raw allocation.
+For the checked `pointer.Pointer` layout use a readonly RawAddress<T> with
+a System.IntPtr field. Keep the closed Plain element type on the CLR
+handle. Without a reached pointer.address this is the complete handle.
+Otherwise add the ability to pin a particular managed view. For a heap
+allocation the field remains the original address and there is no view.
+For a managed view the field is a signed byte displacement from its start.
+The pointer.cast adapter takes the receiver by in and preserves both
+parts unchanged, even at zero. It requires no pin or access. Include this
+handle only when selected. The caller gains no proof for a later access.
+
+### Plain element layout
+
+Use the checked element type, including every fixed extent. The element
+size belongs to that closed type. A CLR buffer, a separately backed record
+and their administrative fields can never be the bytes of the element.
+A numeric leaf has its CLR width and natural alignment. Preserve the bit
+representation of small floats. A fixed array consists of its elements
+at their stride. A record uses the checked field order. Round each field
+offset up to its alignment and the final stride up to the largest alignment,
+including any stronger supported alignment on that record. An empty product
+or zero extent consumes one byte of stride to distinguish successive elements.
+Use checked native-width arithmetic. For zero count do no size calculation.
+A cast and identity comparison do not demand a layout.
+
+Select each layout once per closed element. Read or write the numeric leaves.
+Construct or inspect the existing CLR value using its normal record fields
+and its fixed extent, including the inline and backed cases. A load always
+builds independent storage. No padding contains an object or a release claim.
+Do not copy the managed backing, its length or its live count into a native
+block. Compute a displacement and a prefix byte count from the same stride.
+Keep the source complete before a store. The caller owns the proof of
+disjointness for a raw prefix transfer. An unknown physical representation
+is a selection failure, never a guessed word size or a managed bit copy.
+
+### Managed storage and allocators
+
+For either checked pointer.address input, read or writable, bind Pin
+on the original Memory<T> of the exact slice. The method group retains
+the view across a collection and includes its starting index. It holds
+no pin. Do not materialize an element, promote a read loan to a write
+loan or change a count. Offset changes only the signed displacement.
+Preserve the source access obligation through all casts and transfers.
+For example, the address of the suffix starting at 2 and an offset of
+one from the suffix starting at 1 compare equal on the same array.
+
+Select array backing from creation for fixed origins of addressed views,
+following the existing shared origin edges. The element itself must be
+contiguous. Lay out its Plain records and nested fixed extents inline
+in checked order even above the usual size threshold. Verify the leaf
+widths and each nested layout against the physical stride rules. Reject
+an incompatible field representation, an unproved alignment or a
+call-only external span before emission. Never synthesize a temporary
+array to make a call pass.
+
+At each physical access acquire the needed pins as scoped using locals.
+For comparison and prefix copy acquire both before extracting either
+address. The first pin must unwind even on failure to acquire the second.
+A heap operand uses its original address. For a managed operand use the
+checked sum of the current pinned address and its signed displacement.
+Keep the pins through the entire operation and release in reverse order
+on every exit. A zero count performs no pin or address calculation.
+No physical managed address survives that scope. Preserve this rule
+also at any future native call taking such a pointer. An adapter that
+does not supply the full scope cannot accept that argument.
+The package owns offset, extent, alignment and overlapping copy proofs.
+Use a typed policy for nontrivial elements. A read duplicates each
+required claim. A write duplicates before releasing the previous claim.
+A prefix transfer leaves its source empty. No byte copy contains a
+managed reference. Only proven reference-free storage may be native.
+Ordinary shared Heap,
 AllocatedList and AllocatedBox bodies own allocator identity and call order.
-The native heap allocates and frees through NativeMemory. Copy only the
+The default heap uses typed managed storage. Copy only the
 initialized prefix on growth. Never read or check raw pointer contents on
 behalf of the caller.
 
-Use typed unmanaged access where the layout permits it. Preserve the base,
+Preserve the base,
 stride and required alignment of a pointer. Carry the allocating provider and
 context with the backing through transfer and growth. Release with the same
 provider, original size and alignment after element cleanup. A loan cannot
@@ -196,18 +262,120 @@ Only Bound uses its own acknowledgement when printing a guard.
 
 ### Fixed arrays in source providers
 
-Use one native result convention for every source supplier, by value in
-the closed carrier of part 2. For `pair():int32[2]` take `V2<int>`.
-Use Vn<T> through 4096 bytes including V0<T>. The wide carrier transfers
-`(nint,uint)` with checked extent and address. Adopt without reading
-elements. A wide input lends that range. No CLR array import. A generic
-method takes one unmanaged storage type parameter per occurrence, inputs then
-result. Do not deduplicate. Substituting uint32 for T can make two
-otherwise distinct occurrences identical and cannot change CLR arity.
-Append these parameters after ordinary CLR type arguments. Count values
-remain trailing arguments. A slice has no storage type argument.
+A source supplier uses the closed element array or a synchronous span
+over the actual inline row at the managed boundary.
+Pass extent information from the selected type, including zero. Check
+the supplied count before adoption. Preserve mutation on an actual
+loan. Use an explicit independent copy for value semantics where
+required. Keep signed length checks. A raw-memory or SIMD supplier
+owns any conversion from its internal representation. A retained result
+requires backing for its entire checked lifetime. A temporary borrowed
+buffer is insufficient. Never manufacture function pointers at a call.
 
-This includes Packed.lanes<R>(), Packed.less<Mask>() and Packed.choose<Mask,R>().
-Constructors take no method type parameters. Use enclosing Storage for
-an inline input and the (nint,uint) overload for a wide input. Wide
-Packed storage stays nint. Select by closed argument type.
+## Approval boundary
+
+Ordinary code, foreign projections under shared part 14, cast and
+identity stay under the zero-unsafe rule in part 8. The separate core
+decision for shared part 30 admits only these generated operations for
+selected explicit storage uses. No handwritten implementation is admitted.
+
+| Selected operation | Projection and proof |
+| --- | --- |
+| address | Only the selected managed view with a physical use admits the exact MemoryHandle.Pointer extraction of shared part 30 §3. The platform returns void*. Scope the pin as in §4. A cast or displacement alone needs no extraction. |
+| offset | Check signed displacement times stride and address addition before use. Zero preserves the original address. The explicit obligation covers one live allocation through one past its end. |
+| read | Only numeric leaf loads with the CLR unmanaged constraint. The caller proves lifetime, alignment, complete initialization and no conflict. |
+| write | Read the input before replacing each numeric leaf. Plain has no managed claim. Require a complete source and exclusive, live, aligned target. |
+| copyPrefix | Check byte count as for allocation. Skip zero. Use NativeMemory.Copy in source to target order only under the explicit initialized, disjoint, sufficient-storage obligation. |
+
+No operation here accepts an unpinned movable interior address. Unknown alignment
+must fail selection. Arithmetic violations in a nonfailing unsafe operation
+are broken caller conditions. Never wrap and access a different address.
+
+## 7. Managed results of explicit storage bindings
+
+Select by the checked operation and closed signature.
+For memory.list use the selected list's Create(count). For memory.array
+pass the closed extent to the fixed representation's Create, including
+zero. CLR initialization is permitted. The promise to initialize every
+element before observation still belongs to the caller. Neither form
+requests the raw unit.
+
+A view or edit from a pointer is an ordinary selected source or native
+call. Preserve the pointer-rooted grant from part 30, including owner,
+offset and access through the last use. A read leaves the prefix
+unchanged. An edit requires exclusive access. Check displacement, count,
+stride and end before exposing the range. A zero length needs no
+dereference. Keep the origin alive across a cast and offset. A provider
+must supply a correctly bounded range or be refused at its use. Never
+copy the elements to satisfy this contract.
+
+Allocation and disposal are ordinary linked operations. Verify the
+declared alignment, product of count and stride, empty sentinel,
+original allocator and one release after all element ends. A view
+cannot free its owner. No generated allocator, pointer-backed span
+factory or extra unsafe context follows from those calls.
+
+### Ordinary forms in the same selection
+
+Apply part 1a to an owned optional numeric payload read directly through
+its proved arm as well as through a loan. Only accept the exact payload
+projection in an otherwise compatible nullable component. A read argument
+can omit a single-use temporary grant when shared nesting permits the
+substitution and wholeBacking identifies the original owned slot of the
+delivered type. Supply its actual location for a descriptor and its value
+for a nullable call. Never infer a union owner from a widened payload.
+A proved owned arm already uses its field directly with no second tag
+test. Even stableArm cannot justify caching its mutable contents.
+Use the routine name resolver also for callable literals, boxing and
+local capture helpers. Keep explicit names where an import is hidden.
+
+### Packed value classes
+
+The shared compiler admits packing only on a Plain value class. A record
+has no packing identity. Read the placement by the closed TypeId with
+`program.packed(type)`. A missing placement on a reached packed class
+is an error. Never replay the cap calculation in the writer. The layout
+belongs to every use of that class, including a nested field, a closed
+generic application and an array element.
+
+Emit one managed value struct with explicit layout. Use the checked
+size including tail padding and the checked alignment. Assign FieldOffset
+by logical field identity, taking the offset from the placement. Preserve
+the physical sequence supplied by the planner. Do not place a generated
+owner, tag, padding field with observable state, auto-property or managed
+array reference in those bytes. A fixed array requires inline storage.
+Keep the enclosing alignment independent of the cap. When the CLR would
+give weaker aggregate alignment, use an overlapping private scalar at
+zero only to supply alignment. It has no logical field and is never read
+or written. Refuse an unrepresentable placement at its source before
+printing, including a size or offset outside CLR limits, an unsupported
+base alignment or an incompatible nested representation.
+
+Read and store a field by value even at an odd offset. Form a loan only
+where the shared projection proof covers that actual base, displacement
+and any varying stride. Keep the original address for a permitted loan.
+No temporary stands in for a field. Field initializers, calls, moves
+and finalization retain their checked order. Padding has no semantic
+value. Plain pointer operations use the same offsets, stride and alignment
+as the managed struct. Move the complete unmanaged packed value at its
+proven base instead of forming an aligned pointer to an unaligned leaf.
+Test an odd uint32 field at cap one, a second cap, outer alignment with
+tail padding, array strides and a permitted loan of an aligned field.
+
+## Metadata and access cases
+
+| member | example | checked distinction | C# form or constraint |
+|---|---|---|---|
+| Comparison.Below | `xs[i]` | Bound.comparison | `i<n` |
+| Comparison.Through | `xs.insert(i,v)` | Bound.comparison | `i<=n` |
+| AttributePlace.Function | `function f() {}` | Attribute subject and site | Attach metadata to the declared function. |
+| AttributePlace.Class | `class X {}` | Attribute subject and site | Attach to the named CLR type. |
+| AttributePlace.Record | `type P = { x: int32 }` | Attribute subject and site | Use the shared structural declaration only for compatible metadata. |
+| AttributePlace.Method | `f(): void {}` | Attribute subject and site | Attach to the selected method, including its receiver rules. |
+| AttributePlace.Field | `x: int32` | Attribute subject and site | Attach to a unique field. Diagnose an ambiguous structural field. |
+| AttributePlace.Constructor | `constructor() {}` | Attribute subject and site | Use the constructor subject, never its call site. |
+| AttributePlace.Parameter | `x: int32` | Attribute subject and site | Keep the declared parameter index. |
+| CoreMarker.inline | `f()` | Resolved marker and arguments | Use the selected MethodImpl hint on a compatible method. |
+| CoreMarker.align | `new X()` | Resolved marker and arguments | Accept only established placement alignment. Report unsupported managed alignment at the marker. |
+| CoreMarker.cname | `export function f() {}` | Resolved marker and arguments | Require the selected synchronous nonfailing scalar bridge and a separately approved callback boundary. Otherwise report CSHARP_ATTRIBUTE. |
+| CoreMarker.deprecated | `old()` | Resolved marker and arguments | Emit Obsolete where CLR permits, or the specified source notice. |

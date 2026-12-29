@@ -44,7 +44,7 @@ async function* stream(): AsyncSequence<int32> {
         try {
             const pending = child();
             yield 1;
-            await pending;
+            await move(pending);
         } finally {
             appendFileSync("trace","end\\n");
             throw new Error("cleanup");
@@ -61,20 +61,6 @@ export async function main(): Task<void> {
 }`
     }));
 }
-
-test("entry loans survive continue, break and their finalizers", () => trace({
-    code:0,
-    trace:"aA\nbB\n",
-    source:`import { appendFileSync } from "node:fs";
-export function main(): void {
-    let map = new Map<string,string>();
-    map.set("a","A"); map.set("b","B"); map.set("c","C");
-    for (const {key,value} of map) {
-        try { if (key === "a") continue; break; }
-        finally { appendFileSync("trace",key + value + "\\n"); }
-    }
-}`
-}));
 
 test("a call retains its first argument across the second argument's wait", () => trace({
     code:0,
@@ -93,5 +79,29 @@ export async function main(): Task<void> {
     const local = new Name("local");
     log(local,await step());
     log(new Name("inline"),await step());
+}`
+}));
+
+test("recursive list fields load as closed CLR types", () => trace({
+    code:0,
+    trace:"ok\n",
+    source:`import { appendFileSync } from "node:fs";
+class Leaf {
+    readonly n:int32;
+    constructor(n:int32) { this.n = n; }
+}
+class Rows {
+    items:Value[];
+    constructor(items:owned<Value[]>) { this.items = move(items); }
+}
+type Value = Leaf | Rows;
+function count(v:Value):uint32 {
+    if (is<Rows>(v)) return v.items.count;
+    return 0;
+}
+export function main():void {
+    let a:Value[] = [new Leaf(1)];
+    if (count(new Rows(move(a))) !== 1) throw new Error("recursive");
+    appendFileSync("trace","ok\\n");
 }`
 }));

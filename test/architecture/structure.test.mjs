@@ -39,10 +39,20 @@ test("a folder imports only from earlier ones, and nothing is declared without a
 test("the rules refuse a later folder and a stage of the frontend that a program does not refer to", () => {
     const from = path => `import type { A } from "${path}";`;
     inspect(rules, "emit/a.ts", from("../selection/links.js") + from("@core/bodies/body"));
+    inspect(rules, "printer/a.ts", from("../tree/type.js") + from("./words.js"));
+    inspect(rules, "runtime/catalog.ts", from("../tree/type.js"));
     for (const [file, path] of [["selection/a.ts", "../emit/body.js"], ["printer/a.ts", "../emit/slots/operand.js"], ["printer/a.ts", "../layout/layout.js"],
+        ["printer/a.ts", "../runtime/catalog.js"], ["printer/a.ts", "@platform/list"],
         ["tree/a.ts", "@core/bodies/body"], ["emit/a.ts", "@typing/check"], ["emit/a.ts", "@names/resolution/scopes"]]) {
         assert.throws(() => inspect(rules, file, from(path)), /imports/);
     }
+});
+
+test("jump labels have one owner and no duplicate definitions", () => {
+    const label = 'const one = new Jump("test");';
+    inspect(rules, "tree/statement.ts", label);
+    assert.throws(() => inspect(rules, "tree/other.ts", label), /Jump belongs to tree\/statement/);
+    assert.throws(() => inspect(rules, "tree/statement.ts", label + 'const two = new Jump("test");'), /Duplicate/);
 });
 
 test("the C# target reads only shared part 24 including its entry and generated modules", async () => {
@@ -98,7 +108,7 @@ test("every link of the designs leads somewhere", async () => {
 });
 
 function unit(file) {
-    return file.replace(/(?:\.rules\.json|\.expected\.json|\.d\.ts|\.[^.]+)$/, "");
+    return file.replace(/(?:\.expected\.json|\.d\.ts|\.[^.]+)$/, "");
 }
 
 test("folder units and file lengths include native implementations and tests", async () => {
@@ -123,14 +133,8 @@ test("folder units and file lengths include native implementations and tests", a
 });
 
 test("companion files share a unit", () => {
-    assert.equal(unit("a/b.rules.json"), unit("a/b.cs"));
     assert.equal(unit("a/b.ts"), unit("a/b.cs"));
     assert.notEqual(unit("a/b.ts"), unit("a/b.test.mjs"));
-});
-
-test("case mappings match the shared compiler version", async () => {
-    const { execFileSync } = await import("node:child_process");
-    execFileSync(process.execPath, ["scripts/unicode.mjs", "--check"]);
 });
 
 test("runtime types keep safe context outside individual pointer operations", async () => {

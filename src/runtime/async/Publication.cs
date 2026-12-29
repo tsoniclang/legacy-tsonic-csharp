@@ -1,9 +1,9 @@
 using System;
 using System.Threading.Tasks;
 
-namespace Tsonic.Generated;
+namespace Tsonic.Runtime;
 
-internal partial struct Job<T, Policy> where T : unmanaged where Policy : struct, ReleaseItem<T>
+internal partial struct Job<T, Policy> where T : struct where Policy : struct, ReleaseItem<T>
 {
     // Only the owner loop accesses the native result. A host sees the converted value.
     internal Task<TResult> Publish<TResult>(Func<T, TResult> convert, bool transfer = false)

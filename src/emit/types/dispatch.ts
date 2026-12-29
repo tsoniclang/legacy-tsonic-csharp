@@ -1,5 +1,5 @@
 import { internal } from "../../selection/diagnostic.js";
-import { resultType } from "../../layout/loan.js";
+import { resultType, scalarInput } from "../../layout/loan.js";
 import { optionalText } from "../../layout/union.js";
 import { delivery } from "./interface.js";
 import type { Alternatives } from "../../layout/view.js";
@@ -29,7 +29,8 @@ function signature(program: Program, layout: mut<Layout>, index: uint32): Dispat
         if (field === null) return null;
         const tag = optionalText(program, parameterType);
         if (tag !== null && parameterAccess.read()) row.optionalTexts.set(i, tag);
-        row.inputs.add(parameter(field, parameterAccess, 0));
+        const bits = scalarInput(field, program.types.resultBinding(type), false, i);
+        row.inputs.add(parameter(field, parameterAccess, 0, bits));
     }
     return move(row);
 }
@@ -37,7 +38,7 @@ function signature(program: Program, layout: mut<Layout>, index: uint32): Dispat
 export function dispatch(program: Program, layout: mut<Layout>, choices: Alternatives, tree: mut<Tree>): Refusal | null {
     let done = new Set<string>();
     for (const method of tree.methods) {
-        for (const item of method.statements) {
+        for (const item of method.nodes) {
             if (!is<Assign>(item)) continue;
             const value: borrow<Expression> = item.value;
             if (is<View>(value) && value.own && !value.type.view) layout.boxes.add(value.concrete);
@@ -110,6 +111,7 @@ function alternatives(program: Program, choices: Alternatives, row: mut<Dispatch
         for (const id of choices.suppliers[targetType]) row.adapters.add(id);
     }
     if (choices.functions.has(targetType)) for (const target of choices.functions[targetType]) {
+        if (choices.stack.has(target)) continue;
         if (bodies.code(program, target).body.captures.count !== 0) row.environments.add(target);
         row.targets.add(target);
     }

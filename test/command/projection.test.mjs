@@ -57,9 +57,11 @@ export function maybe(value: owned<Error | null>): Error | null { return move(va
 });
 
 test("spans borrow scalar data and converted slices write back before release", () => {
-    const cwd = library(["first","write","replaceWord"], `
-export function first(xs: Slice<int32>): int32 { return xs[0]; }
+    const cwd = library(["first","write","replaceWord","add"], `
+function head(xs: Slice<int32>): int32 { return xs[0]; }
+export function first(xs: Slice<int32>): int32 { return head(xs); }
 export function write(xs: mut<Slice<int32>>): void { xs[0] = 19; }
+export function add(n:mut<int32>):void { n+=1; }
 export function replaceWord(xs: mut<Slice<string>>): void { xs[0] = "after"; }`);
     run(cwd,`class Probe {
     static void Main() {
@@ -67,6 +69,8 @@ export function replaceWord(xs: mut<Slice<string>>): void { xs[0] = "after"; }`)
         if (Api.first(xs[1..]) != 13) throw new Exception("read");
         Api.write(xs);
         if (xs[0] != 19) throw new Exception("write");
+        Api.add(ref xs[0]);
+        if (xs[0] != 20) throw new Exception("ref");
         string[] words = ["before", "kept"];
         Api.replaceWord(words);
         if (words[0] != "after" || words[1] != "kept") throw new Exception("convert");
@@ -75,7 +79,7 @@ export function replaceWord(xs: mut<Slice<string>>): void { xs[0] = "after"; }`)
 });
 
 test("reads of scalars and small records become CLR values", () => {
-    const cwd = library(["bit","pair"], `class Pair implements ImplicitlyCopyable {
+    const cwd = library(["bit","pair"], `class Pair implements Copy {
     x: int32;
     y: int32;
     constructor(x:int32, y:int32) { this.x = x; this.y = y; }
@@ -136,7 +140,7 @@ export function box(x:Box):int32 { return x.n; }`);
         const {exports, types} = JSON.parse(readFileSync(join(cwd,"out/csharp/manifest.json"),"utf8"));
         assert.match(exports[0].type,/\.Main$/);
         assert.ok(types.some(t => t.name === "Box" && t.origin.source === "main.ts"));
-        assert.deepEqual(types.find(t => t.name === "Weight")?.aliases, ["Mass"]);
+        assert.deepEqual(types.find(t => t.name === "Weight")?.aliases, [{instance:"project",module:"main.ts",name:"Mass"}]);
         const record = types.find(t => t.parts.includes("width: int"));
         assert.match(record.name,/^Record_[0-9a-f]{8}$/);
         if (more) assert.equal(record.name, prior);
@@ -188,10 +192,9 @@ class Payload {
 export async function open(n:int32):Task<Resource> { return new Resource(n); }
 export function read(x:Resource):int32 { return x.payload.n; }`);
     writeFileSync(join(cwd,"package.json"),JSON.stringify({name:"probe"}));
-    writeFileSync(join(cwd,"src/Counter.ts"),"export declare function mark():void;");
-    writeFileSync(join(cwd,"src/Counter.rules.json"),JSON.stringify({
-        mark:{thread:"any",requires:"nothing",fails:false,inputs:[]}
-    }));
+    writeFileSync(join(cwd,"src/Counter.ts"),`import { attr, native } from "lang:attributes";
+attr(native({thread:"any", requires:"nothing", fails:false}));
+export declare function mark():void;`);
     writeFileSync(join(cwd,"src/Counter.cs"),
         "namespace probe; public static class Counter { public static int Calls; public static void mark() => ++Calls; }");
     run(cwd,`class Probe {
@@ -242,7 +245,7 @@ test("foreign cursor input names the array alternative", () => {
 test("module and class collisions qualify every declaration and closed application", () => {
     const cwd = library(["score"], `import type { Row } from "./shape";
 export type { Row } from "./shape";
-export class Cell<T extends Copyable> {
+export class Cell<T extends Clone> {
     value:T;
     constructor(value:owned<T>){ this.value=move(value); }
 }
@@ -260,6 +263,7 @@ export function read(v:Point):int32 { return v.x; }`);
     run(cwd,manifest => {
         const owners = manifest.exports.filter(row=>row.name==="read").map(row=>row.type);
         assert.equal(new Set(owners).size,2);
+        assert.ok(owners.every(name => !name.includes("__")));
         for (const prefix of ["Cell","Point"]) {
             const rows = manifest.types.filter(t=>t.name.startsWith(prefix));
             assert.equal(new Set(rows.map(row=>row.name)).size,2);
@@ -278,7 +282,7 @@ export function read(v:Point):int32 { return v.x; }`);
 
 test("single owner handles move once and exclude callback and concurrent moves", () => {
     const cwd = library(["make","read","hold","write","transfer","fail"], `import { mark, pause } from "./Events";
-class Token<T extends Copyable> {
+class Token<T extends Clone> {
     value:T;
     constructor(value:owned<T>){ this.value=move(value); }
     @drop dispose(this:mut<Token<T>>):void { mark(); }
@@ -290,9 +294,11 @@ export function write(t:mut<Token<int32>>):void { t.value=11; }
 export function transfer(t:owned<Token<int32>>):Token<int32> { return move(t); }
 export function fail(t:owned<Token<int32>>):void { throw new Error("failure marker"); }`);
     writeFileSync(join(cwd,"package.json"),JSON.stringify({name:"resources"}));
-    writeFileSync(join(cwd,"src/Events.ts"),"export declare function mark():void; export declare function pause():void;");
-    const effect={thread:"any",requires:"nothing",fails:false,inputs:[]};
-    writeFileSync(join(cwd,"src/Events.rules.json"),JSON.stringify({mark:effect,pause:effect}));
+    writeFileSync(join(cwd,"src/Events.ts"),`import { attr, native } from "lang:attributes";
+attr(native({thread:"any", requires:"nothing", fails:false}));
+export declare function mark():void;
+attr(native({thread:"any", requires:"nothing", fails:false}));
+export declare function pause():void;`);
     writeFileSync(join(cwd,"src/Events.cs"),`namespace resources;
 public static class Events {
     public static int Calls;
@@ -421,7 +427,7 @@ export function run(n:int32):int32 {
 
 test("private state stays inaccessible and owned fields release with their enclosing class", () => {
     const cwd = library(["make","add","item","read","update"], `
-export class Counter implements Copyable {
+export class Counter implements Clone {
     private n:int32;
     constructor(n:int32){this.n=n;}
     next(this:mut<Counter>):int32 { this.n+=1; return this.n; }
@@ -463,7 +469,7 @@ test("a compiled public client keeps its named result type after an earlier expo
         let client;
         for (const more of [false, true]) {
             const names = more ? ["earlier", "f"] : ["f"];
-            const cwd = library(names, (more ? "export function earlier(){return {other:true};}\n" : "") +
+            const cwd = library(names, (more ? "export function earlier():{other:boolean} {return {other:true};}\n" : "") +
                 "export function f():{n:int32} {return {n:1};}");
             writeFileSync(join(cwd, "package.json"), JSON.stringify({ name:pkg, version:more ? "1.1.0" : "1.0.0" }));
             run(cwd, manifest => {
@@ -488,11 +494,15 @@ test("a compiled public client keeps its named result type after an earlier expo
 test("public ref arguments keep their original field and array element through callback and cleanup", () => {
     const cwd = library(["plain", "closure", "field", "cleanup", "read"], locations.program);
     writeFileSync(join(cwd,"package.json"), JSON.stringify({name:"locations"}));
-    writeFileSync(join(cwd,"src/Events.ts"), "export declare function pause():void;");
-    const pause = {thread:"any",requires:"nothing",fails:false,inputs:[]};
-    writeFileSync(join(cwd,"src/Events.rules.json"),JSON.stringify({pause}));
+    writeFileSync(join(cwd,"src/Events.ts"), `import { attr, native } from "lang:attributes";
+attr(native({thread:"any", requires:"nothing", fails:false}));
+export declare function pause():void;`);
     writeFileSync(join(cwd,"src/Events.cs"), locations.provider);
     run(cwd, locations.client);
+    const code = readFileSync(join(cwd, "out/csharp/generated/M0.cs"), "utf8");
+    assert.match(code, /internal ref struct E\d+/);
+    assert.match(code, /this\.n = ref /);
+    assert.doesNotMatch(code, /\b(?:unsafe|fixed|Unsafe|GCHandle|NativeMemory|AsPointer)\b/);
 });
 
 test("changing just an empty exit's destination breaks the client trace", () => {
@@ -531,12 +541,59 @@ test("changing just an empty exit's destination breaks the client trace", () => 
 test("only a selected signature demands the provider of an otherwise unused Holder", () => {
     const cwd = library(["run"], `import { Holder } from "./edge";
 export function run(): int32 { return 42; }
-export function discarded(x: Holder<int32>): void {}`);
-    writeFileSync(join(cwd,"src/edge.ts"),"export declare class Holder<T> { private data: T[]; }");
-    writeFileSync(join(cwd,"src/edge.rules.json"),JSON.stringify({Holder:{category:"owner",release:"platform"}}));
+export function discarded(x: Holder<int32>): void {}
+function inside(x: Holder<int32> | null): void {}
+export function reach(): void { inside(null); }`);
+    writeFileSync(join(cwd,"src/edge.ts"),`import { attr, native } from "lang:attributes";
+attr(native({category:"owner",release:"platform"}));
+export declare class Holder<T> { private data: T[]; }`);
     run(cwd,`class Probe { static void Main() { if (Api.run() != 42) throw new Exception(); } }`);
-    writeFileSync(join(cwd,"tsonic.json"),JSON.stringify({targets:{csharp:{exports:{"src/main.ts":["run","discarded"]}}}}));
-    const result = command(cwd,"build",1);
-    assert.match(result,/CSHARP_LINK/);
-    assert.match(result,/edge|Holder/);
+    const select = name => writeFileSync(join(cwd,"tsonic.json"),
+        JSON.stringify({targets:{csharp:{exports:{"src/main.ts":["run",name]}}}}));
+    for (const name of ["discarded","reach"]) {
+        select(name);
+        assert.match(command(cwd,"build",1), /edge\.ts:1:.*CSHARP_LINK.*edge\.cs for Holder\. Add the matching native source/);
+    }
+    writeFileSync(join(cwd,"src/edge.cs"), "namespace ProbeLibrary; public static class edge { public sealed class Holder<T> : System.IDisposable { public void Dispose() {} } }");
+    assert.match(command(cwd,"build",1), /edge\.ts:1:.*CSHARP_LINK.*edge\.cs.*name in package\.json/);
+    writeFileSync(join(cwd,"package.json"), JSON.stringify({name:"ProbeLibrary"}));
+    // Binding succeeds now. Only the public signature exposes the opaque type.
+    select("discarded");
+    assert.match(command(cwd,"build",1), /CSHARP_EXPORT.*discarded.*parameter x.*Holder/);
+    select("reach");
+    command(cwd,"build");
+});
+
+test("a refused projection uses the selected value export and keeps its field path", () => {
+    const body = "export function f(p: { cb: (x:int32)=>int32 }):int32 { return p.cb(1); }";
+    const alias = 'export { f as read } from "./lib.js";';
+    for (const [name, source, row, column] of [
+        ["f", body, 1, body.indexOf("f(") + 1],
+        ["read", "export type read = int32;\n" + alias, 2, alias.indexOf("read") + 1],
+        ["f", '\n\nexport * from "./lib.js";', 3, 1],
+    ]) {
+        const cwd = library([name], source);
+        if (source !== body) writeFileSync(join(cwd, "src/lib.ts"), body);
+        const report = command(cwd, "check", 1);
+        assert.ok(report.includes("main.ts:" + row + ":" + column + " CSHARP_EXPORT "), report);
+        assert.match(report, /CSHARP_EXPORT.*parameter p\.cb.*immediate delegate/);
+    }
+});
+
+test("public parameters keep their names without shadowing the conversion body", () => {
+    const cwd = library(["show","update"], `
+export function show(result: string, M0: int32, params: int32, Encoded_x: int32, $x: int32): string {
+    return result + "-" + \`\${M0 + params + Encoded_x + $x}\`;
+}
+export function update(Text: mut<int32>, a0: int32): void { Text += a0; }`);
+    run(cwd,`class Probe {
+    static void Main() {
+        var value = Api.show(@params:3, Encoded_36_120:5, M0:2, result:"sum",
+            Encoded_69_110_99_111_100_101_100_95_120:4);
+        if (value != "sum-14") throw new Exception(value);
+        int n = 9;
+        Api.update(a0:5, Text:ref n);
+        if (n != 14) throw new Exception("ref");
+    }
+}`);
 });

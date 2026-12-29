@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { adapter, engine, runAll } from "../support/adapter.mjs";
+import { joined } from "../support/build.mjs";
 
 const load = file => import(new URL("../test/cases/" + file, import.meta.resolve("@tsonic/host/build")));
 const { compiler } = await load("current.mjs");
@@ -8,6 +9,29 @@ const { readCases } = await load("read.mjs");
 const { calledCases, everyOutput, runCalls } = await load("runner.mjs");
 const api = await engine();
 const { selected, emit } = adapter(api);
+
+for (const direct of [false, true]) {
+    test(`the ${direct ? "direct" : "reflective"} client must exit successfully after the final answer`, () => {
+        for (const status of [0, 7]) {
+            const row = {
+                id: 0, name: "exit status", calls: [{ call: "run", with: [status] }],
+                output: {
+                    host: null, runtime: [],
+                    exports: [{ name: "run", owner: "Tsonic.Exports.Example.Probe", method: "run" }],
+                    files: [{ path: "generated/Exports.cs", text: `namespace Tsonic.Exports.Example {
+public static class Probe {
+    public static int run(int status) { global::System.Environment.ExitCode = status; return 11; }
+}
+}` }]
+                }
+            };
+            const result = joined([row], () => {}, direct).get(row.id);
+            assert.deepEqual(result.answers, [{ gives: 11 }]);
+            if (status === 0) assert.equal(result.error, undefined);
+            else assert.match(result.error, /C0: exit 7/);
+        }
+    });
+}
 
 test("the published C# entries answer every shared call", async context => {
     const cases = await calledCases();
@@ -17,11 +41,81 @@ test("the published C# entries answer every shared call", async context => {
     assert.deepEqual(wrong, []);
     assert.equal(ran, cases.length);
     assert.ok(ran > 0);
+    const { checkForms } = await load("evidence/check.mjs");
+    context.diagnostic(checkForms(cases));
 });
 
-test("the SDK compiles all additional shared roots as internal functions", async () => {
+test("the SDK builds the original uncalled libraries including complete module projects", async context => {
+    const { found } = await load("comparison/judge.mjs");
+    const tool = compiler(api, emit);
+    const rows = [];
+    const required = new Map([
+        ["code/requests:a-member-that-a-source-uses", "S.get"],
+        ["concurrency/inputs/boundaries:a-construction-with-another-number", "B.new"],
+        ["concurrency/inputs/boundaries:a-construction-in-parentheses-with-another-number", "B.new"],
+        ["concurrency/inputs/boundaries:a-method-with-another-number", "A.new"],
+        ["concurrency/inputs/boundaries:a-method-in-parentheses-with-another-number", "A.new"],
+        ["concurrency/threads/transfer:function-across-await-4", "local"],
+        ["concurrency/threads/transfer:function-across-await-5", "local"],
+        ["functions/remaining/declared:a-function", "join"],
+        ["functions/remaining/declared:a-class", "Log.new"],
+        ["functions/remaining/declared:as-a-value", "join"],
+        ["modules/descriptions/libraries:external-operation-beside-function", "read"],
+        ["unknown/libraries:result", "get"],
+        ["unknown/libraries:input", "put"],
+        ["unknown/libraries:shareable", "put"],
+    ]);
+    let reported = 0;
+    let modules = 0;
+    for (const {name, content} of await readCases()) {
+        if (!content.library || content.calls !== undefined || !content.accepted?.length) continue;
+        const {program, differences} = found(tool, content);
+        assert.deepEqual(differences, [], name);
+        const entries = api.programEntries(program);
+        assert.deepEqual(entries.map(row => row.name), content.accepted, name);
+        const {project, diagnostic} = selected(program, [...entries.keys()]);
+        const id = required.get(name);
+        if (id === undefined) {
+            assert.equal(diagnostic, null, name);
+            rows.push({name, calls:[], output:project});
+        } else {
+            assert.equal(project, null, name);
+            assert.equal(diagnostic?.code, "CSHARP_LINK", name);
+            assert.equal(diagnostic.message, `No supplier for ${id}. Add a matching supplier.`, name);
+            required.delete(name);
+            ++reported;
+        }
+        if (content.modules) ++modules;
+    }
+    runAll(rows);
+    context.diagnostic(JSON.stringify({compiled:rows.length, modules, reported}));
+    assert.deepEqual([...required.keys()], []);
+    assert.ok(modules > 0);
+});
+
+test("two common modules from different packages keep both public main entries in root order", async () => {
+    const { found } = await load("comparison/judge.mjs");
+    const {name, content} = (await readCases()).find(row =>
+        row.name === "modules/descriptions/libraries:root-order-not-declaration-order-1");
+    const {program, differences} = found(compiler(api, emit), content);
+    assert.deepEqual(differences, []);
+    const modules = api.programModules(program), entries = api.programEntries(program);
+    const positions = content.roots.slice(0, 2).map(([instance, module]) =>
+        entries.findIndex(({root}) => modules[root].instance === instance && modules[root].module === module));
+    const {project, diagnostic} = selected(program, positions, false);
+    assert.equal(diagnostic, null);
+    const exports = project.exports;
+    assert.deepEqual(exports.map(row => [row.instance, row.module, row.name]),
+        [["beta", "common", "main"], ["alpha", "common", "main"]]);
+    assert.notEqual(exports[0].owner, exports[1].owner);
+    const calls = exports.map(row => ({call:row.name, instance:row.instance}));
+    assert.deepEqual(runAll([{name, calls, output:project}]), [[{gives:"ok"}, {gives:true}]]);
+});
+
+test("the SDK compiles all additional shared roots as internal functions", async context => {
     const rows = [];
     const failures = [];
+    const uncalled = new Set();
     for (const row of await readCases()) {
         const { wrong } = await everyOutput(api, [row], {
             emit(program, positions) {
@@ -33,10 +127,14 @@ test("the SDK compiles all additional shared roots as internal functions", async
                 }
                 return selected(program, positions);
             },
-            single: output => output === null,
+            // Overloads share a public name. The SDK must still compile every
+            // closed instance, so let the shared runner select each one by id.
+            single: output => output === null || (output.diagnostic?.code === "CSHARP_EXPORT" &&
+                output.diagnostic.message.startsWith("Repeated at entry ")),
             check({ project, diagnostic }) {
                 if (diagnostic !== null) return diagnostic.code + " " + diagnostic.message;
                 rows.push({ name: row.name, calls: [], output: project });
+                if (row.content.calls === undefined) uncalled.add(row.name);
                 return null;
             },
         });
@@ -45,6 +143,8 @@ test("the SDK compiles all additional shared roots as internal functions", async
     assert.ok(rows.length > 0);
     runAll(rows);
     assert.deepEqual(failures, []);
+    context.diagnostic(JSON.stringify({ projects: rows.length, uncalled: uncalled.size }));
+    assert.ok(uncalled.size > 0);
 });
 
 // The normal call runner selects only the entry points it invokes.
@@ -83,11 +183,22 @@ test("public projections are emitted even when the client calls only their wrapp
 test("a reached kernel is refused before CLR signatures or suppliers", async () => {
     const { found } = await load("comparison/judge.mjs");
     const { content } = (await readCases()).find(row => row.name === "modules/kernels/calls:two-arrows");
-    const { program, differences } = found(compiler(api, emit), content);
+    const modules = content.modules.map(row => row.module === "entry.ts"
+        ? { ...row, text: row.text + "\nexport function cpu(): int32 { return 23; }" } : row);
+    const { program, differences } = found(compiler(api, emit), { ...content, modules });
     assert.deepEqual(differences, []);
+    const names = api.programEntries(program).map(entry => entry.name);
+    const start = modules.find(row => row.module === "entry.ts").text.indexOf("each(i");
     for (const internal of [false, true]) {
-        const { diagnostic } = selected(program,[0],internal);
+        const host = selected(program, [names.indexOf("cpu")], internal);
+        assert.equal(host.diagnostic, null);
+        assert.ok(host.project);
+        const { diagnostic, project } = selected(program, [names.indexOf("run")], internal);
+        assert.equal(project, null);
         assert.equal(diagnostic.code, "CSHARP_LINK");
+        assert.equal(diagnostic.site.source, "entry.ts");
+        assert.equal(diagnostic.site.instance, "app");
+        assert.equal(diagnostic.site.start, start);
         assert.equal(diagnostic.message,"C# does not support GPU kernel launches. Use Mojo for GPU execution.");
     }
 });
@@ -128,4 +239,32 @@ test("a transient returned place takes the store directly", async () => {
     assert.doesNotMatch(text, /Unsafe\.NullRef/);
     assert.match(text, /F\d+\(ref v\d+\)\.Value = /);
     assert.match(text, /return Address\.Of\(in v\d+\.f0\)/);
+});
+
+test("clients sharing a runtime resolve the same local fault number in their own tables", () => {
+    const rows = [21, 42].map(line => ({
+        name: "fault in client " + line,
+        calls: [{ call: "run" }],
+        output: {
+            host: null,
+            exports: [{ name: "run", owner: "Tsonic.Exports.Example.Probe", method: "Run" }],
+            runtime: ["Fault.cs", "text/Text.cs", "text/Boundary.cs"],
+            files: [
+                { path: "generated/M0.cs", text: `namespace Tsonic.Generated;
+internal static class M0 {
+    private static class C0 { }
+    internal const uint SiteBase = 0U;
+    internal const uint SiteCount = 1U;
+    internal static Fault.Site CheckSite(uint id) => id == SiteBase ? new(3, 1, "probe.ts", ${line}, 1)
+        : throw new global::System.InvalidOperationException();
+    internal static int Fail() => (int)Fault.At(SiteBase + 0U, "test").Origin!.Value.Line;
+}` },
+                { path: "generated/Exports.cs", text: `using Encoded_Program = global::Tsonic.Generated;
+namespace Tsonic.Exports.Example {
+public static class Probe { public static int Run() => Encoded_Program.M0.Fail(); }
+}` }
+            ]
+        }
+    }));
+    assert.deepEqual(runAll(rows), [[{ gives: 21 }], [{ gives: 42 }]]);
 });

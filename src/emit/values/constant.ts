@@ -1,21 +1,24 @@
+import { aggregateType } from "../../layout/shape.js";
+import { activeType } from "@program/types/type-contents";
 import { rowAt, rowCount } from "@platform/list";
 import { internal } from "../../selection/diagnostic.js";
 import type { Shapes } from "../../layout/size.js";
 import { Assign } from "../../tree/statement.js";
 import { type Expression, Invoke, Reference } from "../../tree/expression.js";
 import { Id } from "@base/identity/id";
-import { type Constant, CallableConstant, PatternConstant, TextConstant, AbsentConstant, AggregateConstant, FilledConstant, type ConstantId, ScalarConstant } from "@core/storage/constant";
+import { type Constant, CallableConstant, TextConstant, AbsentConstant, AggregateConstant, FilledConstant, type ConstantId,
+    ScalarConstant } from "@core/storage/constant";
 import type { InstanceKey, ModuleConstantKey } from "@core/storage/key";
 import type { Program } from "@program/rows/program";
 import type { Selection } from "@program/targets/selection/selection";
 import { siteOf, type Refusal } from "@program/targets/refusal";
-import { kindArray, kindList, kindString } from "@types/domains/domains";
+import { kindArray, kindList } from "@types/domains/domains";
 import type { TypeId } from "@types/rows/type-rows";
 import type { Layout } from "../../layout/layout.js";
 import { identity, ownStruct } from "../../layout/class.js";
 import { armTag, tagged } from "../../layout/union.js";
-import { plainType, sequenceType } from "../../layout/shape.js";
-import { PatternLiteral, TextLiteral, Aggregate, Literal, type Operand } from "../../tree/expression.js";
+import { scalarLiteral, sequenceType } from "../../layout/shape.js";
+import { TextLiteral, Aggregate, localLiteral, type Operand } from "../../tree/expression.js";
 import { Data, type Tree } from "../../tree/tree.js";
 import { Type } from "../../tree/type.js";
 
@@ -44,7 +47,7 @@ export function lentConstants(program: Program, layout: mut<Layout>, tree: mut<T
     for (const cell of tree.constants) emitted.add(cell.id);
     let wanted = new Set<uint32>();
     for (const method of tree.methods) {
-        for (const row of method.statements) {
+        for (const row of method.nodes) {
             if (!is<Assign>(row)) continue;
             const value: borrow<Expression> = row.value;
             if (is<Reference>(value) && value.constant) wanted.add(value.slot);
@@ -67,23 +70,9 @@ export function lentConstants(program: Program, layout: mut<Layout>, tree: mut<T
 
 function constantType(program: Program, layout: mut<Layout>, id: ConstantId): Type | null {
     const row = program.value(id);
-    if (is<PatternConstant>(row)) return new Type("Pattern");
-    if (is<TextConstant>(row)) return new Type("Text");
+    if (is<TextConstant>(row)) return new Type("global::Tsonic.Runtime.Text");
     if (is<ScalarConstant>(row) || is<AggregateConstant>(row) || is<AbsentConstant>(row) ||
         is<CallableConstant>(row) || is<FilledConstant>(row)) return layout.select(program, row.type);
-    return null;
-}
-
-function active(program: Program, type: TypeId, id: ConstantId): TypeId | null {
-    const value = program.value(id);
-    if (is<PatternConstant>(value)) return value.type;
-    if (is<ScalarConstant>(value) || is<AggregateConstant>(value) || is<FilledConstant>(value) || is<AbsentConstant>(value)) return value.type;
-    if (is<TextConstant>(value)) {
-        for (let i: uint32 = 0; i < program.types.memberCount(type); i += 1) {
-            const arm = program.types.member(type, i);
-            if (program.types.kind(arm).same(kindString)) return arm;
-        }
-    }
     return null;
 }
 
@@ -137,25 +126,17 @@ export function constantOperand(shapes: Shapes, id: ConstantId): Operand | null 
     const row = program.value(id);
     if (is<CallableConstant>(row)) {
         const target = row.target;
-        return new Literal(new Type("Binding"), is<Id<InstanceKey>>(target) ? 0 : 1, target.position);
-    }
-    if (is<PatternConstant>(row)) {
-        const flags = row.value.flags;
-        return new PatternLiteral(id.position, row.value.text, flags.ignoresCase, flags.everyLine, flags.dotAll);
+        return localLiteral(new Type("global::Tsonic.Runtime.Binding"), is<Id<InstanceKey>>(target) ? 0 : 1, target.position);
     }
     if (is<TextConstant>(row)) return new TextLiteral(id.position, row.value);
-    if (is<AbsentConstant>(row)) return new Literal(new Type("byte"), 0, 0);
-    if (is<ScalarConstant>(row)) {
-        const type = plainType(row.value.kind);
-        if (type === null) return null;
-        return new Literal(type, row.value.bits.high, row.value.bits.low);
-    }
+    if (is<AbsentConstant>(row)) return localLiteral(new Type("byte"), 0, 0);
+    if (is<ScalarConstant>(row)) return scalarLiteral(row.value);
     if (is<FilledConstant>(row)) return array(shapes, row);
     if (!is<AggregateConstant>(row) || identity(program, row.type)) return null;
     if (program.types.kind(row.type).same(kindArray) || program.types.kind(row.type).same(kindList)) return array(shapes, row);
-    let aggregate = new Aggregate(new Type(`T${row.type.position}`));
+    let aggregate = new Aggregate(new Type(aggregateType(shapes, row.type).keyword));
     if (tagged(program, row.type)) {
-        const child = active(program, row.type, program.at(row.components, 0));
+        const child = activeType(program, row.type, id);
         if (child === null) return null;
         aggregate.armIndex = armTag(program, child);
     } else if (!ownStruct(program, row.type)) return null;

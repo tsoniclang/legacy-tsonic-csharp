@@ -10,7 +10,7 @@ export function dependency(name, folder) {
 }
 export const host = process.env.TSONIC_HOST ? resolve(process.env.TSONIC_HOST) : dependency("host", "tsonic");
 const { portable } = await import(pathToFileURL(join(host, "bootstrap/project.mjs")));
-const { targetSources } = await import(pathToFileURL(join(host, "bootstrap/target-sources.mjs")));
+const { targetSources, selfBuildSources } = await import(pathToFileURL(join(host, "bootstrap/target-sources.mjs")));
 
 function placed(path, bytes) {
     return bytes.toString().replace(/^import .* from "tsonic\/core";\n/m, "")
@@ -21,52 +21,63 @@ function placed(path, bytes) {
         });
 }
 
+// LLD 6 §2. Only the shared frontend interprets the declaration.
+function declaration(path, bytes, module) {
+    if (module.source !== path || module.text !== Buffer.from(bytes).toString("utf8")) {
+        throw new Error("Inconsistent inline declaration " + path);
+    }
+}
+
 export async function commandPackage(native) {
-    const sources = new Map(), links = new Map();
+    const sources = new Map(), links = new Set();
     function add(path, data) {
         if (sources.has(path)) throw new Error("Duplicate command source " + path);
         sources.set(path, path.endsWith(".ts") ? placed(path, data) : data);
     }
-    function declaration(path, bytes, rules) {
-        add(path, bytes);
-        if (!rules) return;
-        const stem = path.slice(0,-3);
-        add(stem + ".rules.json", JSON.stringify(rules));
-        links.set(stem, [...new Set(Object.keys(rules).map(key => key.split(".")[0]))]);
-    }
     async function platform(path, file) {
-        const folder = join(root, "platform");
-        add(path, await readFile(join(folder, file)));
-        if (!["ieee.ts","wide.ts"].includes(file)) return;
-        for (const suffix of [".cs", ".rules.json"]) {
-            add(path.slice(0,-3) + suffix, await readFile(join(folder, file.slice(0,-3) + suffix)));
-        }
+        add(path, await readFile(join(root, "platform", file)));
     }
 
+    const shared = native ? await selfBuildSources("utf16") : new Map();
+    for (const [path, text] of shared) add(path, text);
+    if (native) await platform("frontend/platform/bitcast.ts", "bitcast.ts");
     const { files, spec } = await portable();
-    const modules = new Map(spec.modules.map(row => [row.source, row.rules]));
+    const modules = new Map(spec.modules.map(row => [row.source, row]));
+    if (modules.size !== spec.modules.length) throw new Error("Duplicate portable declaration");
     for (const { path, bytes } of files) {
         const dest = "frontend/" + path;
-        if (native && modules.has(path)) await platform(dest, posix.basename(path));
-        else declaration(dest, bytes, modules.get(path));
+        const module = modules.get(path);
+        if (module) {
+            declaration(path, bytes, module);
+            modules.delete(path);
+        }
+        if (shared.has(dest)) continue;
+        if (native && module) await platform(dest, posix.basename(path));
+        else {
+            add(dest, bytes);
+            if (module) links.add(dest);
+        }
     }
-    const target = [];
-    await targetSources(root, (path, bytes, external) => target.push([path, bytes, external?.rules]), () => {});
-    for (const [path, bytes, rules] of target) {
-        if (native && rules) await platform("backend/" + path, "backend/format.ts");
-        else declaration("backend/" + path, bytes, rules);
-    }
+    if (modules.size) throw new Error("Missing portable source " + modules.keys().next().value);
+    await targetSources(root, (path, bytes, external) => {
+        if (external != null) declaration(path, bytes, external);
+        const dest = "backend/" + path;
+        if (shared.has(dest)) return;
+        add(dest, bytes);
+        if (external != null) links.add(dest);
+    }, () => {});
     for (const folder of ["command","backend/command","backend/libraries"]) {
         const base = folder === "command" ? join(host, folder) : join(root, folder.slice(8));
         for (const name of (await readdir(base,{recursive:true})).sort()) {
             const path = posix.join(folder, name);
-            if (native && path === "backend/libraries/bytes.ts") {
-                await platform(path, "backend/bytes.ts");
-                continue;
+            if (native && folder === "backend/libraries") {
+                if (["bytes.ts","tool.ts","packages/assets.ts"].includes(name)) {
+                    await platform(path, "backend/" + posix.basename(name));
+                    continue;
+                }
             }
-            if (native && path.startsWith("backend/libraries/bytes.")) continue;
             const ending = native ? ".cs" : ".mjs";
-            if (!name.endsWith(".ts") && !name.endsWith(".rules.json") && !name.endsWith(ending)) continue;
+            if (!name.endsWith(".ts") && !name.endsWith(ending)) continue;
             add(path, await readFile(join(base,name)));
         }
     }

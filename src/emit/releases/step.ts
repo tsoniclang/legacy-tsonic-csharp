@@ -1,16 +1,17 @@
+import { fieldMember } from "../../tree/expression.js";
 import { type Shapes, separate } from "../../layout/size.js";
 import { kindCallable, kindInterface } from "@types/domains/domains";
-import { identity, clrHandle, fieldAt, fieldRun, ownStruct, platformOwner } from "../../layout/class.js";
+import { identity, fieldAt, fieldRun, ownStruct, platformOwner } from "../../layout/class.js";
 import { tagged } from "../../layout/union.js";
 import type { Releasing } from "@program/targets/releasing";
 import { wide, nativeBlock, storage } from "../../layout/shape.js";
-import { ArmPart, type Field, Cleanup, FieldPart } from "@core/storage/layout";
+import { ArmPart, type Field, Cleanup, FieldPart, PayloadPart } from "@core/storage/layout";
 import type { Program } from "@program/rows/program";
 import type { TypeId } from "@types/rows/type-rows";
 import { armTag } from "../../layout/union.js";
 import { ArmTest, Member, Reference } from "../../tree/expression.js";
 import type { Routine } from "../../tree/routine.js";
-import { End, If, ReleaseValue } from "../../tree/statement.js";
+import { ReleaseValue } from "../../tree/statement.js";
 
 function location(source: Reference): Reference {
     let result = new Reference(source.slot);
@@ -34,27 +35,63 @@ function arm(steps: Steps, type: TypeId, place: Reference, routine: mut<Routine>
     const armIndex = armTag(steps.program, type);
     let active = new ArmTest(location(place));
     active.tags.add(armIndex);
-    routine.statements.add(new If(move(active)));
+    const yes = routine.child();
+    routine.enter(yes);
     let child = location(place);
     child.fields.add(new Member("Data", null));
     child.fields.add(new Member("a", armIndex));
     stepRelease(steps, type, child, routine, group);
-    routine.statements.add(new End());
+    routine.leave();
+    routine.branch(move(active), yes, null);
+}
+
+// Whole aggregates share the same field walk as collection elements.
+// A lone hook or a plain shell needs only the call itself.
+function compound(steps: Steps, type: TypeId): boolean {
+    const program: borrow<Program> = steps.program;
+    if (!steps.releasing.has(type)) return false;
+    if (tagged(program, type)) return true;
+    if (!ownStruct(program, type)) return false;
+    const cleanup = program.cleanup(type);
+    if (is<Cleanup>(cleanup)) {
+        if (cleanup.parts.count !== 0) return true;
+        if (cleanup.hook !== null && storage(steps.shapes, type)) return true;
+    } else if (separate(steps.shapes, type)) return false;
+    const fields = fieldRun(program, type);
+    for (let i: uint32 = 0; i < fields.count; i += 1) {
+        const field = fieldAt(program, type, i);
+        if (field.content.owned() && steps.releasing.has(field.type)) return true;
+    }
+    return false;
+}
+
+export function plainWrapper(shapes: Shapes, type: TypeId): boolean {
+    const kind = shapes.program.types.kind(type);
+    return (kind.same(kindCallable) || kind.same(kindInterface))
+        && !nativeBlock(shapes, type);
 }
 
 export function stepRelease(steps: Steps, type: TypeId, place: Reference, routine: mut<Routine>, group: uint32 | null): void {
     const releasing: borrow<Releasing> = steps.releasing;
+    if (plainWrapper(steps.shapes, type)) return;
+    if (!place.constant && place.fields.count === 0 && place.slot < routine.slots.count &&
+        (!routine.slots[place.slot].type.listForm.isEmpty || routine.slots[place.slot].type.plainCollection())) return;
     const target = releasing.group(type);
-    if (target === null) {
+    if (target === null && !compound(steps, type)) {
         expand(steps, type, place, routine);
         return;
     }
     let call = new ReleaseValue(location(place), null, false);
-    call.binding = steps.program.types.kind(type).same(kindInterface) || steps.program.types.kind(type).same(kindCallable);
-    call.group = type.position;
-    call.push = group !== null && target === group;
+    if (target === null) {
+        call.policy = type.position;
+        routine.endPolicies.add(type.position);
+    } else {
+        call.binding = steps.program.types.kind(type).same(kindInterface) || steps.program.types.kind(type).same(kindCallable);
+        call.group = type.position;
+        call.push = group !== null && target === group;
+    }
     call.collect = !call.push && routine.collecting && releasing.throws(type);
-    routine.statements.add(move(call));
+    routine.add(move(call));
 }
 
 // Inline the immediate parts once. Only an edge within the same group
@@ -70,13 +107,13 @@ export function expand(steps: Steps, type: TypeId, place: Reference, routine: mu
         if (hook !== null) {
             let invoke = new ReleaseValue(location(place), hook.position, false);
             invoke.collect = routine.collecting && releasing.hookThrows(type);
-            routine.statements.add(move(invoke));
+            routine.add(move(invoke));
         }
     }
-    if (wide(steps.shapes, type) || clrHandle(program, type) || nativeBlock(program.types.kind(type)) || platformOwner(program, type)) {
+    if (wide(steps.shapes, type) || nativeBlock(steps.shapes, type) || platformOwner(program, type)) {
         let end = new ReleaseValue(location(place), null, true);
         end.collect = routine.collecting && releasing.throws(type);
-        routine.statements.add(move(end));
+        routine.add(move(end));
         return;
     }
     if (is<Cleanup>(cleanup)) {
@@ -85,14 +122,16 @@ export function expand(steps: Steps, type: TypeId, place: Reference, routine: mu
             if (is<FieldPart>(part)) {
                 let child = location(place);
                 if (identity(program, type)) child.fields.add(new Member("object", type.position));
-                child.fields.add(new Member("f", part.position));
+                child.fields.add(fieldMember(type.position, part.position));
                 stepRelease(steps, part.type, child, routine, group);
             } else if (is<ArmPart>(part)) arm(steps, part.type, place, routine, group);
-            else throw new Error("Missing cleanup layout");
+            // A wrapper with any observable last-owner duty ended above.
+            // A plain Shared or Mutex has no countdown or payload action.
+            else if (!is<PayloadPart>(part)) throw new Error("Missing cleanup layout");
         }
     }
     if (is<Cleanup>(cleanup) || group !== null || !separate(steps.shapes, type)) physicalParts(steps, type, place, routine);
-    if (free) routine.statements.add(new ReleaseValue(location(place), null, true));
+    if (free) routine.add(new ReleaseValue(location(place), null, true));
 }
 
 // Shared cleanup rows omit parts whose only cost is physical storage.
@@ -114,7 +153,7 @@ function physicalParts(steps: Steps, type: TypeId, place: Reference, routine: mu
             if (!field.content.owned() || is<Cleanup>(program.cleanup(field.type)) || !releasing.has(field.type)) continue;
             let child = location(place);
             if (identity(program, type)) child.fields.add(new Member("object", type.position));
-            child.fields.add(new Member("f", i));
+            child.fields.add(fieldMember(type.position, i));
             stepRelease(steps, field.type, child, routine, group);
         }
     }

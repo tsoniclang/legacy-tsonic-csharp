@@ -1,13 +1,12 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
-using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace Tsonic.Generated;
+namespace Tsonic.Runtime;
 
-internal interface Source<T> where T : unmanaged
+internal interface Source<T> where T : struct
 {
     Flow? Worker { get; }
     void Request();
@@ -20,11 +19,20 @@ internal interface Source<T> where T : unmanaged
     }
 }
 
-internal abstract class Iterator<T> : Source<T> where T : unmanaged
+internal abstract class Iterator<T> : Source<T> where T : struct
 {
     private IEnumerator<T>? iterator;
     private bool more;
     protected bool Interrupted;
+    protected Func<T, bool>? Consumer;
+
+    internal bool BeginWalk(Func<T, bool> consume)
+    {
+        if (iterator != null) return false;
+        Consumer = consume;
+        return true;
+    }
+
     public Flow? Worker => null;
     protected abstract IEnumerator<T> Produce();
 
@@ -55,7 +63,7 @@ internal abstract class Iterator<T> : Source<T> where T : unmanaged
     }
 }
 
-internal readonly struct Turn<T> where T : unmanaged
+internal readonly struct Turn<T> where T : struct
 {
     internal readonly Cursor<T> Rest;
     internal readonly T Item;
@@ -63,12 +71,19 @@ internal readonly struct Turn<T> where T : unmanaged
     internal Turn(Cursor<T> rest, T item) { Rest = rest; Item = item; }
 }
 
-internal struct Cursor<T> where T : unmanaged
+internal struct Cursor<T> where T : struct
 {
-    private GCHandle<Source<T>?> root;
-    internal Cursor(Source<T> producer) => root = new(producer);
-    internal readonly bool Live => root.IsAllocated;
-    private readonly Source<T> Source => root.Target!;
+    // Converting a nested cursor can copy the descriptor. It must transfer
+    // the same registration that the original owner's cleanup will see.
+    private sealed class Registration(Source<T> source)
+    {
+        internal Source<T>? Active = source;
+    }
+
+    private readonly Registration? registration;
+    internal Cursor(Source<T> producer) => registration = new(producer);
+    internal readonly bool Live => registration?.Active != null;
+    private readonly Source<T> Source => registration?.Active ?? throw new InvalidOperationException("Sequence already consumed");
 
     internal Cursor<T> Take()
     {
@@ -86,15 +101,15 @@ internal struct Cursor<T> where T : unmanaged
     internal void End()
     {
         if (!Live) return;
-        var source = root.Target;
-        root.Dispose();
-        source?.Close();
+        var source = Source;
+        Forget();
+        source.Close();
     }
 
     internal P Project<P>(Func<Source<T>, P> create)
     {
         var view = create(Source);
-        root.Target = null;
+        Forget();
         return view;
     }
 
@@ -102,7 +117,7 @@ internal struct Cursor<T> where T : unmanaged
     {
         var source = Source;
         try { source.Request(); }
-        catch { root.Dispose(); throw; }
+        catch { Forget(); throw; }
         return source;
     }
 
@@ -136,23 +151,29 @@ internal struct Cursor<T> where T : unmanaged
         public void Dispose() => cursor.End();
     }
 
-    private sealed class Imported(IEnumerator<T> iterator) : Source<T>
+    // A synchronous Advance may use the CLR reader only for this request.
+    // The cursor retains its registration on success, including a null item.
+    internal readonly Imported? Reader => Source as Imported;
+
+    internal sealed class Imported(IEnumerator<T> iterator) : Source<T>
     {
         private bool closed;
         private bool more;
         private T current;
         public Flow? Worker => null;
         public void Request() => more = MoveNext(out current);
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+        internal bool Step(out T item)
+        {
+            if (iterator.MoveNext()) { item = iterator.Current; return true; }
+            item = default;
+            return false;
+        }
         public bool MoveNext(out T item)
         {
-            try
-            {
-                if (iterator.MoveNext()) { item = iterator.Current; return true; }
-                item = default;
-                Close();
-                return false;
-            }
-            catch { Close(); throw; }
+            bool found = false;
+            try { return found = Step(out item); }
+            finally { if (!found) Close(); }
         }
         public bool Read(out T item)
         {
@@ -171,15 +192,45 @@ internal struct Cursor<T> where T : unmanaged
     {
         bool more = false;
         try { return more = Source.MoveNext(out item); }
-        finally { if (!more) root.Dispose(); }
+        finally { if (!more) Forget(); }
+    }
+
+    // True leaves a live offer for the caller's close edge. Current was
+    // already consumed, even for a stop forwarded through several yields.
+    internal bool Walk(Func<T, bool> consume)
+    {
+        if (Source is Iterator<T> producer && producer.BeginWalk(consume))
+            return MoveNext(out _);
+        if (Source is Imported)
+        {
+            bool stopped = false;
+            try
+            {
+                while (Reader!.Step(out var item))
+                    if (!consume(item)) return stopped = true;
+                return false;
+            }
+            finally { if (!stopped) End(); }
+        }
+        // Started and gated producers keep their current request protocol.
+        while (MoveNext(out var item)) if (!consume(item)) return true;
+        return false;
     }
 
     internal Turn<T> Next() => MoveNext(out var item) ? new(Take(), item) : default;
 
-    internal Advance<T> Next(Flow owner)
+    internal readonly AsyncIterator<T>? Moves => Source as AsyncIterator<T>;
+
+    internal Advance<T>? Next(Flow owner, out Turn<T> reply)
     {
         var source = Begin();
-        return new(owner, Take(), source);
+        if (source.Worker is { Available: false } child)
+        {
+            reply = default;
+            return new(owner, Take(), source, child);
+        }
+        reply = Receive(source);
+        return null;
     }
 
     internal Turn<T> Receive(Source<T> source) =>
@@ -189,17 +240,16 @@ internal struct Cursor<T> where T : unmanaged
     {
         bool more = false;
         try { return more = source.Read(out item); }
-        finally { if (!more) root.Dispose(); }
+        finally { if (!more) Forget(); }
     }
 
-    internal void Forget() => root.Dispose();
+    internal readonly void Forget() => registration!.Active = null;
 }
 
-// A published cursor has one reader. The original result still owns its
-// GC handle, but the enumerator owns the source until end, disposal or exit
+// A published cursor has one reader. The enumerator owns the source until end, disposal or exit
 // from the host. This also works for cursors nested in copied containers.
 internal abstract class PublishedCursor<T, Policy, P>
-    where T : unmanaged where Policy : struct, ReleaseItem<T>
+    where T : struct where Policy : struct, ReleaseItem<T>
 {
     protected readonly Loop Owner = Loop.Current;
     protected Source<T>? source;
@@ -248,7 +298,7 @@ internal abstract class PublishedCursor<T, Policy, P>
 
 internal sealed class PublishedValues<T, Policy, P>(Source<T> input, Func<T, P> convert)
     : PublishedCursor<T, Policy, P>(input, convert), IEnumerable<P>, IEnumerator<P>
-    where T : unmanaged where Policy : struct, ReleaseItem<T>
+    where T : struct where Policy : struct, ReleaseItem<T>
 {
     public IEnumerator<P> GetEnumerator() { Claim(); return this; }
     System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
@@ -267,7 +317,7 @@ internal sealed class PublishedValues<T, Policy, P>(Source<T> input, Func<T, P> 
 
 internal sealed class PublishedAsyncValues<T, Policy, P>(Source<T> input, Func<T, P> convert)
     : PublishedCursor<T, Policy, P>(input, convert), IAsyncEnumerable<P>, IAsyncEnumerator<P>
-    where T : unmanaged where Policy : struct, ReleaseItem<T>
+    where T : struct where Policy : struct, ReleaseItem<T>
 {
     private CancellationToken token;
     private CancellationTokenRegistration cancellation;

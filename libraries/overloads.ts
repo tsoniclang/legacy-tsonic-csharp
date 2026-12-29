@@ -1,9 +1,21 @@
+import { Scope } from "./find";
 import { Assembly } from "./packages/assemblies";
 import { Signature, Type } from "./packages/signatures";
 import { Item, Link } from "./links";
 import { scalar } from "./forms";
 import { Omission } from "./reasons";
-import { parameter, methodItem, optional, variadic, packed } from "./signatures";
+import { parameter, methodItem, optional, variadic, Parameters } from "./signatures";
+
+function objectInput(sig: Signature, omitted: uint32): boolean {
+    let found = false;
+    for (let i: uint32 = 0; i < sig.inputs.count - omitted; i += 1) {
+        const part: borrow<Type> = sig.inputs[i];
+        if (part.name !== "System.Object" || part.reference) continue;
+        if (found) return false;
+        found = true;
+    }
+    return found;
+}
 
 export class Group {
     items: Item[];
@@ -37,7 +49,7 @@ export class Group {
         item.link.signature = "32/0():System.Void";
         item.text = "constructor();";
         item.key = "constructor()";
-        item.whole("thread", "program");
+        item.whole("thread", "any");
         item.whole("requires", "nothing");
         item.whole("fails", "no");
         this.add(move(item));
@@ -55,14 +67,30 @@ export class Group {
         this.items = move(kept);
     }
 
-    read(this: mut<Group>, source: Assembly, owner: string, method: uint32): void {
+    read(this: mut<Group>, scope: Scope, owner: string, method: uint32): void {
+        const source: borrow<Assembly> = scope.source;
         const name = source.doc.text(6, method, 3);
         try {
             const sig = new Signature(source.doc, method);
             const count = optional(source, method, sig.inputs.count);
-            for (let n: uint32 = 0; n <= count; n += 1) { this.add(methodItem(source, owner, method, sig, n)); }
-            if (variadic(source, method, sig)) {
-                for (let n: uint32 = 0; n <= 9; n += 1) { this.add(packed(source, owner, method, sig, n)); }
+            const params = variadic(source, method, sig);
+            for (let n: uint32 = 0; n <= count; n += 1) {
+                const ordinary = methodItem(scope, owner, method, sig, new Parameters(n, null));
+                const offer = ordinary.vectors && !params;
+                this.add(move(ordinary));
+                if (objectInput(sig, n)) {
+                    let handles = new Parameters(n, null);
+                    handles.objectInput = true;
+                    this.add(methodItem(scope, owner, method, sig, move(handles)));
+                }
+                if (offer) {
+                    let lists = new Parameters(n, null);
+                    lists.lists = true;
+                    this.add(methodItem(scope, owner, method, sig, move(lists)));
+                }
+            }
+            if (params) {
+                for (let n: uint32 = 0; n <= 9; n += 1) { this.add(methodItem(scope, owner, method, sig, new Parameters(1, n))); }
             }
         } catch (error) {
             const id = source.id + "::" + owner;
@@ -89,7 +117,7 @@ function knownInputs(source: Assembly, method: uint32, sig: Signature): string[]
         const name = scalar(type.name);
         if (type.value && name.isEmpty && !type.name.startsWith("System.Nullable")) forms.add("#object");
         else if (name === "string") forms.add("string | null");
-        else if (!name.isEmpty && name !== "Unknown") forms.add(name);
+        else if (!name.isEmpty) forms.add(name);
         else forms.add("");
     }
     return move(forms);

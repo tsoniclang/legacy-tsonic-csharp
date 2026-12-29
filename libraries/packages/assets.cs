@@ -35,9 +35,9 @@ public static class backend_libraries_packages_assets
             WorkingDirectory = Path.GetDirectoryName(project)!,
             UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,
             ArgumentList = { "msbuild", Path.GetFullPath(project), "-nologo", "-m:1",
-                "-getProperty:TargetFramework,NETCoreSdkVersion,NetCoreTargetingPackRoot,MSBuildToolsPath,AllowUnsafeBlocks,Features,DefineConstants,LangVersion,DisableTransitiveProjectReferences",
-                "-getItem:KnownFrameworkReference,Compile,Using,_MSBuildProjectReferenceExistent",
-                "-p:SkipResolvePackageAssets=true", "-target:PrepareProjectReferences,AddImplicitDefineConstants" }
+                "-getProperty:TargetFramework,NETCoreSdkVersion,NetCoreTargetingPackRoot,MSBuildToolsPath,Features,DefineConstants,LangVersion,Nullable,CheckForOverflowUnderflow,DisableTransitiveProjectReferences,TargetPath,MSBuildProjectFullPath,MSBuildAllProjects,RuntimeIdentifier",
+                "-getItem:KnownFrameworkReference,Compile,Using,_MSBuildProjectReferenceExistent,PackageReference,PackageVersion",
+                "-p:Configuration=Release", "-p:SkipResolvePackageAssets=true", "-target:PrepareProjectReferences,AddImplicitDefineConstants" }
         };
         if (framework.Length != 0) start.ArgumentList.Add("-p:TargetFramework=" + framework);
         start.Environment["DOTNET_NOLOGO"] = "1";
@@ -64,16 +64,35 @@ public static class backend_libraries_packages_assets
             break;
         }
         return [target, Name(properties, "NETCoreSdkVersion"), version, Name(properties, "NetCoreTargetingPackRoot"), Name(properties, "MSBuildToolsPath"),
-            Name(properties, "AllowUnsafeBlocks"), Name(properties, "Features"), Path.Combine(Path.GetDirectoryName(Path.GetFullPath(project))!, "node_modules"), text,
+            Name(properties, "Features"), Path.Combine(Path.GetDirectoryName(Path.GetFullPath(project))!, "node_modules"), text, Name(properties, "RuntimeIdentifier"),
             ..data.GetProperty("Items").GetProperty("Compile").EnumerateArray().Select(row => Name(row, "FullPath")), "",
             ..data.GetProperty("Items").GetProperty("_MSBuildProjectReferenceExistent").EnumerateArray()
                 .Where(row => !row.TryGetProperty("ReferenceOutputAssembly", out var flag) ||
                     !string.Equals(flag.GetString(), "false", StringComparison.OrdinalIgnoreCase))
                 .SelectMany(row => new[] { Name(row, "FullPath"),
-                    row.TryGetProperty("NearestTargetFramework", out var nearest) ? nearest.GetString() ?? "" : "" })];
+                    row.TryGetProperty("NearestTargetFramework", out var nearest) ? nearest.GetString() ?? "" : "" }), "",
+            ..Name(properties, "MSBuildAllProjects").Split(';', StringSplitOptions.RemoveEmptyEntries)
+                .Select(path => Path.GetFullPath(path, start.WorkingDirectory))];
     }
 
-    static string RunReader(string folder, IEnumerable<string> arguments, string? input)
+    public static string projectImage(string evaluation)
+    {
+        using var doc = JsonDocument.Parse(evaluation);
+        var root = doc.RootElement;
+        var props = root.GetProperty("Properties");
+        string project = Name(props, "MSBuildProjectFullPath");
+        string path = Name(props, "TargetPath");
+        var inputs = Name(props, "MSBuildAllProjects").Split(';', StringSplitOptions.RemoveEmptyEntries)
+            .Append(project).Concat(root.GetProperty("Items").GetProperty("Compile").EnumerateArray().Select(x => Name(x, "FullPath")));
+        var image = new FileInfo(path);
+        if (!image.Exists || inputs.Any(input => {
+            var source = new FileInfo(Path.GetFullPath(input, Path.GetDirectoryName(project)!));
+            return !source.Exists || source.LastWriteTimeUtc > image.LastWriteTimeUtc;
+        })) throw new IOException("Missing or stale " + path + ". Run dotnet build '" + project.Replace("'", "'\\''") + "' -c Release");
+        return path;
+    }
+
+    static string RunReader(string folder, IEnumerable<string> arguments, string input)
     {
         var start = new ProcessStartInfo("dotnet") {
             WorkingDirectory = folder, UseShellExecute = false,
@@ -83,7 +102,7 @@ public static class backend_libraries_packages_assets
         using var child = Process.Start(start) ?? throw new IOException("Cannot start SDK field reader");
         var output = child.StandardOutput.ReadToEndAsync();
         var error = child.StandardError.ReadToEndAsync();
-        var write = child.StandardInput.WriteAsync(input ?? "");
+        var write = child.StandardInput.WriteAsync(input);
         if (write.Wait(30000)) child.StandardInput.Close();
         if (!write.IsCompleted || !child.WaitForExit(30000))
         {
@@ -95,27 +114,15 @@ public static class backend_libraries_packages_assets
         return text;
     }
 
-    public static string[] inspectFields(string tools, string reference, string source, string[] paths, string[] rows)
+    public static string[] inspectFields(string tools, string reference, string assembly, string[] paths, string[] rows)
     {
-        var directory = Directory.CreateTempSubdirectory("tsonic-fields-");
-        try
-        {
-            var roslyn = Path.Combine(tools, "Roslyn", "bincore");
-            var assembly = Path.Combine(directory.FullName, "Reader.dll");
-            var args = new List<string> { Path.Combine(roslyn,"csc.dll"), "-nologo", "-noconfig", "-out:" + assembly,
-                "-r:" + Path.Combine(roslyn,"Microsoft.CodeAnalysis.dll"),
-                "-r:" + Path.Combine(roslyn,"Microsoft.CodeAnalysis.CSharp.dll") };
-            args.AddRange(Directory.GetFiles(reference, "*.dll").Select(p => "-r:" + p));
-            args.Add(source);
-            RunReader(directory.FullName, args, null);
-            args = ["exec","--runtimeconfig",Path.Combine(roslyn,"csc.runtimeconfig.json"),
-                "--depsfile",Path.Combine(roslyn,"csc.deps.json"),assembly,reference, ..paths];
-            using var result = new StringReader(RunReader(directory.FullName, args, string.Join("\n", rows)));
-            var messages = new List<string>();
-            while (result.ReadLine() is string line) messages.Add(line);
-            return messages.ToArray();
-        }
-        finally { directory.Delete(true); }
+        var roslyn = Path.Combine(tools, "Roslyn", "bincore");
+        string[] args = ["exec","--runtimeconfig",Path.Combine(roslyn,"csc.runtimeconfig.json"),
+            "--depsfile",Path.Combine(roslyn,"csc.deps.json"),assembly,reference, ..paths];
+        using var result = new StringReader(RunReader(Path.GetDirectoryName(assembly)!, args, string.Join("\n", rows)));
+        var messages = new List<string>();
+        while (result.ReadLine() is string line) messages.Add(line);
+        return messages.ToArray();
     }
 
     public static string[] pack(string root, string version, string target)
@@ -154,11 +161,11 @@ public static class backend_libraries_packages_assets
     private static string Name(JsonElement root, string field) =>
         root.GetProperty(field).GetString() ?? throw new InvalidDataException("Missing " + field);
 
-    public static string[] assets(string project, string target)
+    public static string[] assets(string project, string target, string evaluation)
     {
         string root = Path.GetDirectoryName(project)!;
         string file = Path.Join(root, "obj", "project.assets.json");
-        string restore = "Run dotnet restore '" + project.Replace("'", "'\\''") + "'";
+        string restore = file + ": Run dotnet restore '" + project.Replace("'", "'\\''") + "'";
         if (!File.Exists(file)) throw new FileNotFoundException(restore);
         using var source = File.OpenRead(file);
         using var document = JsonDocument.Parse(source);
@@ -168,7 +175,28 @@ public static class backend_libraries_packages_assets
         if (!data.GetProperty("targets").TryGetProperty(target, out var graph))
             throw new InvalidDataException("No restored " + target + ". " + restore);
         var result = new List<string> { file };
-        foreach (string id in Names(graph).Order(StringComparer.Ordinal))
+        using var query = JsonDocument.Parse(evaluation);
+        var items = query.RootElement.GetProperty("Items");
+        string rid = Name(query.RootElement.GetProperty("Properties"), "RuntimeIdentifier");
+        string runtimeTarget = rid == "" ? target : target + "/" + rid;
+        if (!data.GetProperty("targets").TryGetProperty(runtimeTarget, out var runtime))
+            throw new InvalidDataException("No restored " + runtimeTarget + ". " + restore);
+        static string Optional(JsonElement row, string key) => row.TryGetProperty(key, out var v) ? v.GetString() ?? "" : "";
+        foreach (var row in items.GetProperty("PackageVersion").EnumerateArray())
+            result.AddRange(["central", Name(row, "Identity"), Optional(row, "Version")]);
+        foreach (var row in items.GetProperty("PackageReference").EnumerateArray())
+        {
+            if (Optional(row, "IsImplicitlyDefined").Equals("true", StringComparison.OrdinalIgnoreCase)) continue;
+            var version = Optional(row, "VersionOverride");
+            result.AddRange(["required", Name(row, "Identity"), version == "" ? Optional(row, "Version") : version]);
+        }
+        if (data.GetProperty("project").TryGetProperty("frameworks", out var frameworks) &&
+            frameworks.TryGetProperty(target, out var selected) && selected.TryGetProperty("dependencies", out var dependencies))
+            foreach (var row in dependencies.EnumerateObject())
+                if (Name(row.Value, "target") == "Package" &&
+                    !(row.Value.TryGetProperty("autoReferenced", out var flag) && flag.ValueKind == JsonValueKind.True))
+                    result.AddRange(["restored", row.Name, Optional(row.Value, "version")]);
+        foreach (string id in Names(graph).Union(Names(runtime)).Order(StringComparer.Ordinal))
         {
             if (!data.GetProperty("libraries").TryGetProperty(id, out var library))
                 throw new InvalidDataException("Unresolved library " + id);
@@ -185,7 +213,8 @@ public static class backend_libraries_packages_assets
             string folder = Inside(cache, relative);
             foreach (string kind in new[] { "compile", "runtime" })
             {
-                if (!graph.GetProperty(id).TryGetProperty(kind, out var inputs)) continue;
+                var assets = kind == "compile" ? graph : runtime;
+                if (!assets.TryGetProperty(id, out var row) || !row.TryGetProperty(kind, out var inputs)) continue;
                 foreach (string item in Names(inputs).Order(StringComparer.Ordinal))
                     if (item.EndsWith(".dll", StringComparison.Ordinal)) result.AddRange([kind, id, Inside(folder, item)]);
             }

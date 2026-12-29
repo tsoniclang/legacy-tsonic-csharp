@@ -1,80 +1,117 @@
-namespace Tsonic.Generated;
+#nullable enable
+using System;
+
+namespace Tsonic.Runtime;
 
 internal static class Bounds
 {
-    internal static void Below(uint index, uint count)
+    internal static void Below(uint index, uint count, uint site)
     {
-        if (index >= count) throw new Fault(Messages.Bounds);
+        if (index >= count) throw Fault.At(site, Messages.Bounds);
     }
 
-    internal static void Through(uint index, uint count)
+    internal static void Through(uint index, uint count, uint site)
     {
-        if (index > count) throw new Fault(Messages.Bounds);
+        if (index > count) throw Fault.At(site, Messages.Bounds);
     }
 }
 
 // The verifier owns the loan. The memory is stable until the last use of this view.
-internal readonly struct Slice<T> where T : unmanaged
+internal readonly struct Slice<T>
 {
-    private unsafe readonly T* data;
-    private readonly uint count;
+    private readonly Memory<T> range;
+    internal Slice(T[]? data, uint count) => range = data.AsMemory(0, (int)count);
+    private Slice(Memory<T> values) => range = values;
 
-    internal unsafe Slice(T* data, uint count)
+    public static implicit operator Span<T>(Slice<T> slice) => slice.range.Span;
+    public static implicit operator ReadOnlySpan<T>(Slice<T> slice) => slice.range.Span;
+    internal Span<T> Span() => range.Span;
+    internal ReadOnlySpan<T> ReadOnlySpan() => range.Span;
+    internal Memory<T> Range() => range;
+    internal static Slice<T> Restore(Memory<T> values) => new(values);
+    internal uint Count() => (uint)range.Length;
+    internal ref T Element(uint index) => ref range.Span[(int)index];
+
+    private ref T At(uint index, uint site)
     {
-        this.data = data;
-        this.count = count;
-    }
-
-    internal global::System.Span<T> Span() { unsafe { return new(data, checked((int)count)); } }
-    internal global::System.ReadOnlySpan<T> ReadOnlySpan() { unsafe { return new(data, checked((int)count)); } }
-
-    internal nint Start { get { unsafe { return (nint)data; } } }
-    internal static Slice<T> Restore(nint start, uint size) { unsafe { return new((T*)start, size); } }
-    internal (nint, uint) Range() => (Start, count);
-    internal static Slice<T> Restore((nint Address, uint Count) range) => Restore(range.Address, range.Count);
-    internal uint Count() => count;
-
-    // The Core Bound has run, or the index is statically valid.
-    internal ref T Element(uint index) { unsafe { return ref data[index]; } }
-
-    internal ref T At(uint index)
-    {
-        Bounds.Below(index, count);
-        unsafe { return ref data[index]; }
-    }
-
-    // The destination is a disjoint, already reserved range in the receiving list.
-    internal unsafe void CopyTo(T* destination)
-    {
-        uint start = 0;
-        while (start < count)
-        {
-            int width = (int)System.Math.Min(count - start, (uint)int.MaxValue);
-            new System.ReadOnlySpan<T>(data + start, width).CopyTo(new System.Span<T>(destination + start, width));
-            start += (uint)width;
-        }
+        Bounds.Below(index, Count(), site);
+        return ref Element(index);
     }
 
     internal Slice<T> Part() => this;
-    internal Slice<T> Part(uint start)
+    internal Slice<T> Window(uint start, uint end) => new(range[(int)start..(int)end]);
+    internal Slice<T> Window(uint start) => new(range[(int)start..]);
+
+    internal Slice<T> Part(uint start, uint site)
     {
-        Bounds.Through(start, count);
-        unsafe { return new Slice<T>(data + start, count - start); }
+        Bounds.Through(start, Count(), site);
+        return Window(start);
     }
 
-    internal Slice<T> Part(uint start, uint end)
+    internal Slice<T> Part(uint start, uint end, uint site)
     {
-        if (end < start) throw new Fault(Messages.Order);
-        Bounds.Through(end, count);
-        unsafe { return new Slice<T>(data + start, end - start); }
+        if (end < start) throw Fault.At(site, Messages.Order);
+        Bounds.Through(end, Count(), site);
+        return Window(start, end);
     }
 
-    internal void Exchange(uint first, uint second)
+    internal void Exchange(uint first, uint second, uint site)
     {
-        ref T a = ref At(first);
-        ref T b = ref At(second);
+        ref T a = ref At(first, site);
+        ref T b = ref At(second, site);
         T saved = a;
         a = b;
         b = saved;
+    }
+}
+
+// Call-only views can refer to a CLR caller's stack. The checks below
+// preserve the source error and site before using the CLR range.
+internal static class BorrowedRange
+{
+    internal static uint Count<T>(this ReadOnlySpan<T> value) => (uint)value.Length;
+    internal static uint Count<T>(this Span<T> value) => (uint)value.Length;
+    internal static ref readonly T Element<T>(this ReadOnlySpan<T> value, uint index) => ref value[(int)index];
+    internal static ref T Element<T>(this Span<T> value, uint index) => ref value[(int)index];
+    internal static ReadOnlySpan<T> ReadOnlySpan<T>(this ReadOnlySpan<T> value) => value;
+    internal static ReadOnlySpan<T> ReadOnlySpan<T>(this Span<T> value) => value;
+    internal static Span<T> Span<T>(this Span<T> value) => value;
+    internal static Span<T> Part<T>(this Span<T> value) => value;
+    internal static ReadOnlySpan<T> Part<T>(this ReadOnlySpan<T> value) => value;
+    internal static Span<T> Window<T>(this Span<T> value, uint first) => value[(int)first..];
+    internal static ReadOnlySpan<T> Window<T>(this ReadOnlySpan<T> value, uint first) => value[(int)first..];
+    internal static Span<T> Window<T>(this Span<T> value, uint first, uint end) => value[(int)first..(int)end];
+    internal static ReadOnlySpan<T> Window<T>(this ReadOnlySpan<T> value, uint first, uint end) => value[(int)first..(int)end];
+
+    private static Range Checked(uint first, uint end, uint count, uint site)
+    {
+        if (end < first) throw Fault.At(site, Messages.Order);
+        Bounds.Through(end, count, site);
+        return (int)first..(int)end;
+    }
+
+    internal static Span<T> Part<T>(this Span<T> value, uint first, uint end, uint site) =>
+        value[Checked(first, end, (uint)value.Length, site)];
+
+    internal static ReadOnlySpan<T> Part<T>(this ReadOnlySpan<T> value, uint first, uint end, uint site) =>
+        value[Checked(first, end, (uint)value.Length, site)];
+
+    internal static Span<T> Part<T>(this Span<T> value, uint first, uint site)
+    {
+        Bounds.Through(first, (uint)value.Length, site);
+        return value[(int)first..];
+    }
+
+    internal static ReadOnlySpan<T> Part<T>(this ReadOnlySpan<T> value, uint first, uint site)
+    {
+        Bounds.Through(first, (uint)value.Length, site);
+        return value[(int)first..];
+    }
+
+    internal static void Exchange<T>(this Span<T> value, uint first, uint second, uint site)
+    {
+        Bounds.Below(first, (uint)value.Length, site);
+        Bounds.Below(second, (uint)value.Length, site);
+        (value[(int)first], value[(int)second]) = (value[(int)second], value[(int)first]);
     }
 }

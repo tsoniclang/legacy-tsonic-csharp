@@ -1,3 +1,4 @@
+import { installExecutor } from "../support/executor.mjs";
 import { application, moduleSource } from "../support/project.mjs";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, existsSync } from "node:fs";
@@ -20,18 +21,20 @@ test("new, check, build, source finding and refusal preserve the last good outpu
     for (const command of ["help", "new"]) {
         const report = invoke(cwd, command, 0);
         assert.match(report, /dotnet new console/);
-        assert.match(report, /AllowUnsafeBlocks/);
+        assert.doesNotMatch(report, /AllowUnsafeBlocks/);
         for (const name of ["Trim","Aot","SingleFile"]) assert.ok(report.includes(`<Enable${name}Analyzer>false</Enable${name}Analyzer>`));
         assert.match(report, /handbook\/csharp\/build/);
     }
     assert.equal(existsSync(join(cwd, "app.csproj")), false);
     assert.equal(existsSync(join(cwd, "tsconfig.csharp.json")), false);
+    installExecutor(cwd);
+    assert.deepEqual(JSON.parse(readFileSync(join(cwd,"tsconfig.json"), "utf8")).compilerOptions.paths, {"*": ["./node_modules/*/types/index.d.ts", "./node_modules/*/src/index.ts"]});
     const source = join(cwd, "src/main.ts");
     writeFileSync(source, "export function main(): void {}");
     assert.match(invoke(cwd, "build", 1), /dotnet new console/);
     writeFileSync(join(cwd, "Example.csproj"), '<Project Sdk="Microsoft.NET.Sdk" />');
     const setup = invoke(cwd, "build", 1);
-    for (const line of ["CSHARP_PROJECT", "AllowUnsafeBlocks", "runtime-async=on", "node_modules", "/handbook/csharp/build/"]) {
+    for (const line of ["CSHARP_PROJECT", "runtime-async=on", "node_modules", "/handbook/csharp/build/"]) {
         assert.ok(setup.includes(line), setup);
     }
     application(cwd);
@@ -43,27 +46,15 @@ test("new, check, build, source finding and refusal preserve the last good outpu
     const manifest = JSON.parse(readFileSync(join(cwd, "out/csharp/manifest.json")));
     assert.ok(manifest.files.every(path => path.endsWith(".cs")));
     const before = moduleSource(cwd);
-    assert.match(before, /internal static void F[0-9]+\(\)/);
+    assert.match(before, /internal static void main\(\)/);
     writeFileSync(source, "export function main(): void { missing(); }");
     const report = invoke(cwd, "check", 1);
     assert.match(report, /main\.ts/);
     assert.doesNotMatch(report, /CSHARP_/);
-    writeFileSync(source, "export async function main(): Promise<void> {}");
+    writeFileSync(source, "export async function main(): Task<void> {}");
     invoke(cwd, "build", 0);
     const asyncSource = moduleSource(cwd);
     assert.notEqual(asyncSource, before);
-    writeFileSync(source, 'export function main(): void { const r = new RegExp("x"); if (!r.test("x")) throw new Error("test"); }');
-    if (process.env.TSONIC_CSHARP_RUNTIME) {
-        invoke(cwd, "build", 0);
-        assert.ok(existsSync(join(cwd, "out/csharp/runtime/reader/Bridge.cs")));
-    } else {
-        assert.match(invoke(cwd, "build", 1), /CSHARP_PROJECT.*reader.*TSONIC_CSHARP_RUNTIME/);
-        assert.equal(moduleSource(cwd), asyncSource);
-    }
-    writeFileSync(source, 'export function main(): void { if (!/x/.test("x")) throw new Error("test"); }');
-    invoke(cwd, "build", 0);
-    const literalManifest = JSON.parse(readFileSync(join(cwd, "out/csharp/manifest.json")));
-    assert.ok(!literalManifest.files.some(name => name.includes("/reader/")));
 });
 
 test("assembly imports require restored assets and resolve through one namespace", () => {
@@ -156,10 +147,9 @@ export function main(): void {
     if (width("😀") !== 2 || width("x") !== 1) throw new Error("bad conversion");
 }
 `);
-    writeFileSync(join(cwd, "src/render.ts"), "export declare function width(value: string): uint32;");
-    writeFileSync(join(cwd, "src/render.rules.json"), JSON.stringify({
-        width: { thread: "any", requires: "nothing", fails: false, inputs: [{ keeps: false, escapes: "no" }] }
-    }));
+    writeFileSync(join(cwd, "src/render.ts"), `import { attr, native } from "lang:attributes";
+attr(native({thread:"any", requires:"nothing", fails:false}), {value:native({keeps:false, escapes:"no"})});
+export declare function width(value: string): uint32;`);
     assert.match(invoke(cwd, "build", 1), /CSHARP_LINK/);
     writeFileSync(join(cwd, "src/render.cs"), "public static class render { public static uint width(string value) => (uint)value.Length; }");
     invoke(cwd, "build", 0);
@@ -177,13 +167,14 @@ test("static operations with equal names use the declaring class even without a 
 export function main(): void {
     if (Left.read() !== 1 || Right.read() !== 2) throw new Error("wrong class");
 }`);
-    writeFileSync(join(cwd,"src/answer.ts"), `export declare class Left implements ImplicitlyCopyable { static read(): int32; }
-export declare class Right implements ImplicitlyCopyable { static read(): int32; }`);
-    const type = { category: "value" };
-    const op = { thread: "any", requires: "nothing", fails: false, inputs: [] };
-    writeFileSync(join(cwd,"src/answer.rules.json"), JSON.stringify({
-        Left: type, Right: type, "Left.read": op, "Right.read": op
-    }));
+    const read = `attr(native({category:"value"}), {
+    read:native({thread:"any",requires:"nothing",fails:false})
+});`;
+    writeFileSync(join(cwd,"src/answer.ts"), `import { attr, native } from "lang:attributes";
+${read}
+export declare class Left implements Copy { static read(): int32; }
+${read}
+export declare class Right implements Copy { static read(): int32; }`);
     writeFileSync(join(cwd,"src/answer.cs"), `public static class answer {
     public struct Left { public static int read() => 1; }
     public struct Right { public static int read() => 2; }
@@ -209,13 +200,15 @@ export function omitted(): boolean { return false; }
 `);
     invoke(cwd, "build", 0);
     const manifest = JSON.parse(readFileSync(join(cwd, "out/csharp/manifest.json")));
-    assert.equal(manifest.start, null);
-    assert.equal(manifest.files.includes("generated/Start.cs"), false);
+    assert.ok(manifest.start === null && !manifest.files.includes("generated/Start.cs"));
     assert.deepEqual(manifest.exports.map(row => row.name), ["echo", "seven"]);
     assert.equal(manifest.exports[1].waits, true);
     const source = readFileSync(join(cwd, "out/csharp/generated/Exports.cs"), "utf8");
-    assert.ok(source.includes("namespace " + manifest.host.slice(0, -5) + ";"));
-    const body = name => source.split("@" + name + "(")[1].split("    }")[0];
+    assert.ok(source.includes("namespace " + manifest.host.slice(0, -5) + " {"));
+    const body = name => {
+        const target = source.split("@" + name + "(")[1].match(/ExportCalls\.(Encoded_Call\d+)\(/)[1];
+        return source.split(" " + target + "(")[1].split("    }")[0];
+    };
     assert.doesNotMatch(body("echo"), /Loop\.Current/);
     assert.match(body("seven"), /Loop\.Current/);
     for (const row of manifest.exports) {
@@ -236,16 +229,15 @@ test("a native provider is linked by the restored project path and reports stabl
     writeFileSync(join(lib, "tsonic.json"), JSON.stringify({ name: "sample:", targets: ["csharp"] }));
     writeFileSync(join(lib, "provider.csproj"), `<Project Sdk="Microsoft.NET.Sdk">
         <PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup></Project>`);
-    writeFileSync(join(lib, "src/probe.ts"), "export declare function answer(): int32;");
-    writeFileSync(join(lib, "src/probe.rules.json"), JSON.stringify({
-        answer: { thread: "any", requires: "nothing", fails: false, inputs: [] }
-    }));
+    writeFileSync(join(lib, "src/probe.ts"), `import { attr, native } from "lang:attributes";
+attr(native({thread:"any",requires:"nothing",fails:false}));
+export declare function answer(): int32;`);
     writeFileSync(join(lib, "src/probe.cs"), "public static class probe { public static int answer() => 42; }");
     writeFileSync(join(cwd, "src/main.ts"), `import { answer } from "sample:probe";
 export function main(): void { if (answer() !== 42) throw new Error("provider"); }`);
     const restore = () => execFileSync("dotnet", ["restore", "Example.csproj"], { cwd });
     restore();
-    assert.match(invoke(cwd, "build", 1), /dotnet add reference.*provider\.csproj/);
+    for (const action of ["check","build"]) assert.match(invoke(cwd, action, 1), /CSHARP_PROJECT.*dotnet add reference.*provider\.csproj.*dotnet restore/);
     const project = join(cwd, "Example.csproj");
     writeFileSync(project, readFileSync(project, "utf8").replace("</ItemGroup>",
         '<ProjectReference Include="node_modules/provider/provider.csproj" /></ItemGroup>'));
@@ -272,10 +264,9 @@ export function main(): void {
     if (f("ab") !== 2 || through(width) !== 3 || through(second) !== 9) throw new Error("dispatch");
 }
 `);
-    writeFileSync(join(cwd, "src/render.ts"), "export declare function width(value: string): uint32;");
-    writeFileSync(join(cwd, "src/render.rules.json"), JSON.stringify({
-        width: { thread: "any", requires: "nothing", fails: false, inputs: [{ keeps: false, escapes: "no" }] }
-    }));
+    writeFileSync(join(cwd, "src/render.ts"), `import { attr, native } from "lang:attributes";
+attr(native({thread:"any", requires:"nothing", fails:false}), {value:native({keeps:false, escapes:"no"})});
+export declare function width(value: string): uint32;`);
     writeFileSync(join(cwd, "src/render.cs"), "public static class render { public static uint width(string value) => (uint)value.Length; }");
     invoke(cwd, "build", 0);
     execFileSync("dotnet", ["run", "--project", "Example.csproj"], { cwd, timeout: 30000 });
@@ -293,13 +284,15 @@ test("cname emits a separate unmanaged stub for a nonfailing library function", 
     const file = join(cwd,"src/main.ts");
     writeFileSync(file,'attr(cname("twice_i32")); export function twice(n: int32): int32 { return n + n; }');
     invoke(cwd,"build",0);
-    const module = moduleSource(cwd);
+    assert.doesNotMatch(moduleSource(cwd), /UnmanagedCallersOnly/);
+    const symbol = join(cwd,"out/csharp/generated/NativeSymbols.cs");
+    const module = readFileSync(symbol,"utf8");
     assert.match(module,/UnmanagedCallersOnly\(EntryPoint = "twice_i32"/);
     assert.match(module,/CallConvCdecl/);
     assert.match(module,/public static int Symbol\d+\(int v\d+\) => F\d+\(/);
     writeFileSync(file,'attr(cname("invert")); export function twice(n: boolean): boolean { return !n; }');
     invoke(cwd,"build",0);
-    assert.match(moduleSource(cwd),
+    assert.match(readFileSync(symbol,"utf8"),
         /public static byte Symbol\d+\(byte v\d+\) => F\d+\(v\d+ != 0\) \? \(byte\)1 : \(byte\)0;/);
     writeFileSync(file,'attr(cname("twice_text")); export function twice(n: string): string { return n + n; }');
     assert.match(invoke(cwd,"build",1),/CSHARP_ATTRIBUTE.*cname.*scalar bridge/);
@@ -439,26 +432,21 @@ export function main(): void {
     assert.match(text, /ref \(\(Cell256\*\)\(data \+ O256\)\)->f256/);
 });
 
-test("alignment uses a sequential field or an independently aligned payload", () => {
+test("managed alignment requires a CLR guarantee at the marker", () => {
     const cwd = mkdtempSync(join(tmpdir(), "csharp alignment "));
     invoke(cwd, "new", 0);
     application(cwd);
-    writeFileSync(join(cwd, "src/main.ts"), `attr(align(8));
+    const file = join(cwd, "src/main.ts");
+    writeFileSync(file, `attr(align(8));
 class Small { n: int32; constructor(n: int32) { this.n = n; } }
-attr(align(64));
-class Row implements Copyable { n: int32; constructor(n: int32) { this.n = n; } }
-export function main(): void {
-    const small = new Small(7);
-    const row = new Row(small.n);
-    let next = copy(row);
-    next.n = 42;
-    if (row.n !== 7 || next.n !== 42) throw new Error("copy");
-}`);
+export function main(): void { const small = new Small(7); if (small.n !== 7) throw new Error("alignment"); }`);
     invoke(cwd, "build", 0);
     const types = readFileSync(join(cwd, "out/csharp/generated/Types0.cs"), "utf8");
     assert.match(types, /private ulong alignment;/);
-    assert.match(types, /Allocation\.Object\(O1, 64U\)/);
-    assert.match(types, /Allocation\.FreeObject\(data\)/);
+    writeFileSync(file, `attr(align(64));
+class Row implements Clone { n: int32; constructor(n: int32) { this.n = n; } }
+export function main(): void { const row = new Row(7); }`);
+    assert.match(invoke(cwd, "build", 1), /CSHARP_ATTRIBUTE.*cannot guarantee 64-byte alignment/);
 });
 
 test("requests without a distinct CLR destination fail at the marker", () => {

@@ -1,3 +1,5 @@
+import type { ConditionEvidence } from "@source/conditions";
+
 export class Fact {
     readonly subject: string;
     readonly position: uint32;
@@ -29,6 +31,7 @@ export class Link {
     waits: boolean;
     instance: boolean;
     exclusive: boolean;
+    raw: boolean;
     defaults: uint32;
     constructor(assembly: string, owner: string, name: string, method: uint32) {
         this.assembly = assembly;
@@ -46,6 +49,7 @@ export class Link {
         this.waits = false;
         this.instance = false;
         this.exclusive = false;
+        this.raw = false;
         this.defaults = 0;
     }
 }
@@ -57,8 +61,12 @@ export class Item {
     owner: string;
     key: string;
     forms: string[];
+    returns: string;
+    arity: uint32;
     rank: uint32;
+    vectors: boolean;
     type: boolean;
+    condition: ConditionEvidence | null;
     facts: Fact[];
     link: Link;
     reason: string;
@@ -70,8 +78,12 @@ export class Item {
         this.owner = "";
         this.key = "";
         this.forms = [];
+        this.returns = "";
+        this.arity = 0;
         this.rank = 0;
+        this.vectors = false;
         this.type = false;
+        this.condition = null;
         this.facts = [];
         this.reason = "";
     }

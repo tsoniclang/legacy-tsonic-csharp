@@ -1,21 +1,18 @@
 import { type List, rowAt, rowCount } from "@platform/list";
 import { neverFails } from "@core/bodies/verified";
 import type { ClassLayout } from "@core/storage/layout";
-import type { Routine } from "../tree/routine.js";
-import { Line, Else, End, Return, Unreachable, If, Assign } from "../tree/statement.js";
-import { Invoke } from "../tree/expression.js";
-import { identifier, qualified } from "./names.js";
+import { identifier, qualified } from "../layout/platform.js";
 import { needsAddress } from "./properties.js";
 import { Id } from "@base/identity/id";
 import type { Program } from "@program/rows/program";
-import { type Attribute as Request, attrField, attrClass, attrRecord, attrParameter, attrConstructor, attrAlign, attrCname, attrInline, attrDeprecated } from "@program/rows/attributes";
+import { type Attribute as Request, attrField, attrClass, attrRecord, attrParameter, attrConstructor, attrPacked, attrAlign, attrCname, attrInline, attrDeprecated } from "@program/rows/attributes";
 import { Refusal, siteOf } from "@program/targets/refusal";
 import type { InstanceKey } from "@core/storage/key";
 import type { Layout } from "../layout/layout.js";
 import { fieldAt, fieldRun } from "../layout/class.js";
-import { plainType } from "../layout/shape.js";
+import { scalarLiteral } from "../layout/shape.js";
 import { Argument, Attribute, Deprecation } from "../tree/attribute.js";
-import { Literal } from "../tree/expression.js";
+import { packedTypes } from "./packed.js";
 import type { Struct } from "../tree/item.js";
 import type { Tree } from "../tree/tree.js";
 import type { CSharpOptions } from "./options.js";
@@ -42,9 +39,9 @@ function build(program: Program, options: CSharpOptions, row: Request, index: ui
         const value = argument.value;
         if (is<string>(value)) result.arguments.add(new Argument(argument.name, value));
         else {
-            const type = plainType(value.kind);
-            if (type === null || type.small()) return null;
-            result.arguments.add(new Argument(argument.name, new Literal(type, value.bits.high, value.bits.low)));
+            const literal = scalarLiteral(value);
+            if (literal === null || literal.type.small()) return null;
+            result.arguments.add(new Argument(argument.name, literal));
         }
     }
     return move(result);
@@ -115,7 +112,7 @@ function aligned(type: Struct, bytes: uint32): boolean {
     if (bytes > 8) return false;
     if (type.type.separate) return true;
     for (const field of type.fields) {
-        if (field.address || field.indirect || field.erased) return true;
+        if (field.address || field.indirect) return true;
         const name = field.keyword;
         if (name === "long" || name === "ulong" || name === "double") return true;
         if (bytes <= 4 && (name === "int" || name === "uint" || name === "float")) return true;
@@ -145,18 +142,24 @@ function declarations(program: Program, options: CSharpOptions, row: Request, su
             }
             if (row.library && (options.sites[row.marker] & 256) === 0) {
                 if (types[i].fieldsOnly.has(index)) return false;
-                if (!types[i].type.separate) {
+                if (types[i].type.separate) return false;
+                {
                     const physical = types[i].fields[index];
-                    if (physical.storage() || physical.erased || physical.address || needsAddress(program, subjects.layout.shapes.selected.bodies, subjects.tree, type, index)) return false;
+                    if (physical.storage() || physical.address || needsAddress(program, subjects.layout.shapes.selected.bodies, subjects.tree, type, index)) return false;
                 }
                 types[i].properties.add(index);
             }
         } else if (!source.origin.node.same(row.subject.node)) continue;
         const marker = row.core;
+        if (marker !== null && marker.same(attrPacked)) {
+            if (program.packed(type) === null) return false;
+            continue;
+        }
         if (marker !== null && marker.same(attrAlign)) {
+            if (program.packed(type) !== null) continue;
             const bytes = program.attributes.alignment(row);
             if (!source.form.reference && !aligned(types[i], bytes)) {
-                if (bytes > 8 && !types[i].type.separate) return false;
+                if (bytes > 8) return false;
                 types[i].alignment = bytes;
             }
             continue;
@@ -168,19 +171,6 @@ function declarations(program: Program, options: CSharpOptions, row: Request, su
     return true;
 }
 
-// Keep an inexpensive union constructor visible to the caller's tag test.
-// Do not encourage duplication of calls, loops or protected regions.
-function armBuilder(row: Routine): boolean {
-    if (!row.result.union || row.result.storage() || row.result.address || row.outcome !== null || row.attributes.count !== 0) return false;
-    let branches: uint32 = 0;
-    for (const item of row.statements) {
-        if (is<Line | Else | End | Return | Unreachable>(item)) continue;
-        if (is<If>(item)) { branches += 1; continue; }
-        if (!is<Assign>(item) || is<Invoke>(item.value)) return false;
-    }
-    return branches === 1;
-}
-
 export function applyAttributes(program: Program, options: CSharpOptions, layout: Layout, tree: mut<Tree>, types: mut<Struct[]>): Refusal | null {
     const requests: borrow<List<uint32>> = layout.shapes.selected.attributes;
     for (let i: uint32 = 0; i < rowCount(requests); i += 1) {
@@ -190,7 +180,12 @@ export function applyAttributes(program: Program, options: CSharpOptions, layout
             if (symbol(program, layout, row, tree)) continue;
             return new Refusal("CSHARP_ATTRIBUTE", `cname on ${row.label} needs a selected nonfailing synchronous library function with C scalar parameters and a scalar or void result. Text has no C length or ownership contract. Export a scalar bridge.`, siteOf(program, row.site));
         }
-        if (core !== null && core.same(attrAlign) && program.attributes.alignment(row) === 1) continue;
+        if (core !== null && core.same(attrAlign)) {
+            const bytes = program.attributes.alignment(row);
+            if (bytes === 1) continue;
+            if (bytes > 8) return new Refusal("CSHARP_ATTRIBUTE",
+                `The CLR cannot guarantee ${bytes}-byte alignment for managed storage of ${row.label}.`, siteOf(program, row.site));
+        }
         const member = row.place.same(attrField) && !row.member.isEmpty;
         if (core !== null && core.same(attrDeprecated) && (member || row.place.same(attrRecord) || row.place.same(attrParameter))) {
             const label = row.member.isEmpty ? row.label : row.label + "." + row.member;
@@ -208,8 +203,5 @@ export function applyAttributes(program: Program, options: CSharpOptions, layout
             return new Refusal("CSHARP_ATTRIBUTE", `${row.label} ${why} for ${row.marker}. Use a named class and a supported attribute target.`, siteOf(program, row.site));
         }
     }
-    for (let i: uint32 = 0; i < tree.methods.count; i += 1) {
-        if (armBuilder(tree.methods[i])) tree.methods[i].attributes.add(new Attribute(null, "inline"));
-    }
-    return null;
+    return packedTypes(program, layout, types);
 }

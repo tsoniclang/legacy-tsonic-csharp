@@ -1,12 +1,20 @@
+import type { Id } from "@base/identity/id";
+import type { ExternalKey } from "@core/storage/key";
+import type { SourceSite } from "@program/targets/refusal";
+import type { TypeId } from "@types/rows/type-rows";
 import type { Program } from "@program/rows/program";
 import type { External } from "@program/rows/boundary";
-import { className } from "../layout/platform.js";
+import { className, identifier } from "../layout/platform.js";
 // Carry complete member names across the command boundary. Keep the physical
 // source identity separate from the identifier spelled in a generated call.
 export class Supplier {
+    fixed: TypeId[];
     tuple: string[];
     outputs: string[];
     positions: uint32[];
+    forms: string[];
+    resultForm: string;
+    expansion: string;
     readonly id: string;
     readonly name: string;
     readonly source: string;
@@ -15,14 +23,18 @@ export class Supplier {
     access: string;
     instance: boolean;
     exclusive: boolean;
+    raw: boolean;
     serialCallbacks: boolean;
-    dispatcher: boolean;
     owner: string;
     omitted: uint32;
     constructor(id: string, name: string, source: string, signature: string | null, supported: boolean) {
+        this.fixed = [];
         this.tuple = [];
         this.outputs = [];
         this.positions = [];
+        this.forms = [];
+        this.resultForm = "";
+        this.expansion = "";
         this.id = id;
         this.name = name;
         this.source = source;
@@ -31,44 +43,25 @@ export class Supplier {
         this.access = "method";
         this.instance = false;
         this.exclusive = false;
+        this.raw = false;
         this.serialCallbacks = false;
-        this.dispatcher = false;
         this.owner = "";
         this.omitted = 0;
     }
 }
 
 export class OutputNames {
+    images: Map<uint32, string>;
     declarations: Map<string, string>;
     owners: Map<uint32, string>;
     suppliers: Supplier[];
     constructor() {
+        this.images = new Map<uint32, string>();
         this.declarations = new Map<string, string>();
         this.owners = new Map<uint32, string>();
         this.suppliers = [];
     }
 }
-
-// Never print an unvalidated metadata spelling as C# syntax.
-export function identifier(name: string): boolean {
-    let first = true;
-    for (const code of name) {
-        if (code !== 95 && !(code >= 65 && code <= 90) && !(code >= 97 && code <= 122) &&
-            (first || code < 48 || code > 57)) return false;
-        first = false;
-    }
-    return !first;
-}
-
-export function qualified(name: string): string | null {
-    let pieces: string[] = [];
-    for (const part of name.split(".")) {
-        if (!identifier(part)) return null;
-        pieces.add("@" + part);
-    }
-    return pieces.join(".");
-}
-
 
 export function sourceMember(program: Program, row: External, member: string): string {
     const declaration = row.declaringClass;
@@ -85,4 +78,15 @@ export function supply(names: mut<OutputNames>, row: External, owner: string, pa
         target += "." + className(part);
     }
     names.suppliers.add(new Supplier(row.rules.id, target, path, null, valid));
+}
+
+export class Link {
+    readonly key: Id<ExternalKey>;
+    readonly supplier: uint32 | null;
+    readonly site: SourceSite;
+    constructor(key: Id<ExternalKey>, supplier: uint32 | null, site: SourceSite) {
+        this.site = site;
+        this.key = key;
+        this.supplier = supplier;
+    }
 }

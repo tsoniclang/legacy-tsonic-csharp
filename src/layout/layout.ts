@@ -1,27 +1,26 @@
 import { type Shapes, separate } from "./size.js";
-import { kindNever, kindCallable, kindInterface, kindMap, kindShared, kindWeak, kindMutex } from "@types/domains/domains";
+import { kindNever, kindCallable, kindInterface } from "@types/domains/domains";
 import type { TypeRow } from "@types/rows/type-rows";
 import { Id } from "@base/identity/id";
 import type { Field, ClassLayout } from "@core/storage/layout";
 import { zeros } from "@base/identity/uint32-vector";
 import type { Program } from "@program/rows/program";
-import { SharedOwners } from "@program/targets/shared-owners";
+import { Frames } from "@program/targets/control/frames";
 import { Releasing } from "@program/targets/releasing";
 import type { TypeId } from "@types/rows/type-rows";
 import { Type } from "../tree/type.js";
-import { clrHandle, opaqueValue, fieldAt, fieldRun, inlineCount, ownStruct, platformOwner } from "./class.js";
+import { opaqueValue, fieldAt, fieldRun, inlineCount, ownStruct, platformOwner } from "./class.js";
 import { tagged } from "./union.js";
-import { wide, handleValue, blockKind, foreignType, taskType, aggregateType, handleType, tableType, nativeBlock, sequenceType, plainType } from "./shape.js";
+import { wide, handleValue, blockKind, foreignType, taskType, workType, aggregateType, nativeBlock, sequenceType, plainType,
+    selectedPlain } from "./shape.js";
 
 // An inline type is installed only after the layouts of all its fields.
 export class Layout {
     readonly shapes: borrow<Shapes, shapes>;
-    declarations: Map<string, string>;
-    nativeModules: Map<uint32, string>;
+    readonly frames: Frames;
     readonly releasing: Releasing;
     readonly sourceRoot: string;
     readonly test: boolean;
-    readonly owners: SharedOwners;
     private done: Set<uint32>;
     private active: Set<uint32>;
     boxes: Set<uint32>;
@@ -30,23 +29,22 @@ export class Layout {
     hosted: Set<uint32>;
     structs: TypeId[];
     widths: Set<uint32>;
+    rawAddress: boolean;
 
     constructor(shapes: Shapes, test: boolean, sourceRoot: string) {
         this.shapes = shapes;
         const program: borrow<Program> = shapes.program;
         this.sourceRoot = sourceRoot;
         this.test = test;
-        this.declarations = new Map<string, string>();
-        this.nativeModules = new Map<uint32, string>();
         let own = zeros(program.types.count());
         for (let i: uint32 = 0; i < program.types.count(); i += 1) {
             const type = new Id<TypeRow>(i);
             const row: borrow<ClassLayout | null> = program.classLayout(type);
-            if (nativeBlock(program.types.kind(type)) || separate(shapes, type) || (row !== null &&
-                (row.form.reference || wide(shapes, type) || clrHandle(program, type) || platformOwner(program, type)))) own.replace(i, 1);
+            if (nativeBlock(shapes, type) || separate(shapes, type) || (row !== null &&
+                (row.form.reference || wide(shapes, type) || platformOwner(program, type)))) own.replace(i, 1);
         }
+        this.frames = new Frames(program, shapes.selected.bodies);
         this.releasing = new Releasing(program, shapes.selected, own);
-        this.owners = new SharedOwners(program, shapes.selected);
         this.done = new Set<uint32>();
         this.active = new Set<uint32>();
         this.boxes = new Set<uint32>();
@@ -55,14 +53,14 @@ export class Layout {
         this.hosted = new Set<uint32>();
         this.structs = [];
         this.widths = new Set<uint32>();
+        this.rawAddress = false;
     }
 
     private container(this: mut<Layout>, program: Program, type: TypeId): boolean {
-        if (program.types.kind(type).same(kindWeak)) return true;
         const recursive = this.releasing.group(type) !== null;
-        if (recursive && nativeBlock(program.types.kind(type)) && !program.types.kind(type).same(kindCallable) && !program.types.kind(type).same(kindInterface)) {
+        if (recursive && nativeBlock(this.shapes, type) && !program.types.kind(type).same(kindCallable) && !program.types.kind(type).same(kindInterface)) {
             const kind = program.types.kind(type);
-            if (!blockKind(kind) && !kind.same(kindMap) && !kind.same(kindShared) && !kind.same(kindMutex)) return false;
+            if (!blockKind(kind)) return false;
             this.containers.add(type.position);
         }
         return true;
@@ -72,25 +70,13 @@ export class Layout {
         if (this.done.has(type.position)) return aggregateType(this.shapes, type);
         if (!this.container(program, type)) return null;
         const recursive = this.releasing.group(type) !== null;
-        const scalar = plainType(program.types.kind(type));
+        const scalar = selectedPlain(this.shapes, type);
         if (scalar !== null) return scalar;
         const task = taskType(this.shapes, type);
         if (task !== null) {
             const inside = program.types.argument(type, 0);
             if (!program.types.kind(inside).same(kindNever) && !this.element(program, task, inside)) return null;
             return task;
-        }
-        let handle = handleType(this.shapes, type);
-        if (handle !== null) {
-            if (!this.element(program, handle, program.types.argument(type, 0))) return null;
-            handle.cross = handle.handle === "Shared" || handle.handle === "Weak" ?
-                this.owners.cross(program.types.argument(type, 0)) : this.owners.reached(type);
-            return handle;
-        }
-        const table = tableType(this.shapes, type);
-        if (table !== null) {
-            if (program.types.kind(type).same(kindMap) && !this.element(program, table, program.types.argument(type, 1))) return null;
-            return table;
         }
         const sequence = sequenceType(this.shapes, type);
         if (sequence !== null) {
@@ -123,10 +109,8 @@ export class Layout {
     }
 
     private local(this: mut<Layout>, program: Program, type: TypeId, handle: Type): Type | null {
-        if (handle.keyword === "Managed") return handle;
+        if (handle.keyword === "global::Tsonic.Runtime.Managed") return handle;
         if (opaqueValue(program, type)) {
-            const row: borrow<ClassLayout | null> = program.classLayout(type);
-            if (row === null || !this.nativeModules.has(program.site(row.origin).module.position)) return null;
             for (let i: uint32 = 0; i < program.types.argumentCount(type); i += 1) {
                 if (this.select(program, program.types.argument(type, i)) === null) return null;
             }
@@ -134,12 +118,21 @@ export class Layout {
         }
         const arg = program.types.argument(type, 0);
         if (this.select(program, arg) === null) return null;
+        const row: borrow<ClassLayout | null> = program.classLayout(type);
+        if (row !== null && (row.form.runtime ?? "") === "pointer.Pointer") this.rawAddress = true;
         const width = inlineCount(program, type);
         if (width !== null) {
             if (plainType(program.types.kind(arg)) === null) return null;
             if (!wide(this.shapes, type)) this.widths.add(width);
         }
         return handle;
+    }
+
+    worker(this: mut<Layout>, program: Program, payload: TypeId, pooled: boolean): Type | null {
+        const entry = workType(this.shapes, payload, pooled ? "Entry" : "Dedicated");
+        if (entry === null) return null;
+        if (!program.types.kind(payload).same(kindNever) && !this.element(program, entry, payload)) return null;
+        return entry;
     }
 
     private element(this: mut<Layout>, program: Program, container: Type, type: TypeId): boolean {

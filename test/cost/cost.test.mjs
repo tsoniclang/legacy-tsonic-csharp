@@ -5,6 +5,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } fro
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { application, moduleSource } from "../support/project.mjs";
+import { host } from "../../scripts/command-package.mjs";
 import { groups, probes } from "./cases.mjs";
 
 const read = path => readFileSync(path, "utf8");
@@ -16,15 +17,23 @@ function driver(code, rows) {
     const calls = rows.map(row => {
         const matches = methods.filter(match => match[2].includes("#line " + row.line + " "));
         assert.equal(matches.length, 1, row.name + " must have one emitted probe");
-        const wait = row.waits ? ".Wait(caller).GetResult()" : "";
-        return `        Pair("${row.name}", () => M0.${matches[0][1]}()${wait}, () => ${row.hand});`;
+        let generated = `M0.${matches[0][1]}()`;
+        if (row.waits) generated = row.sequence ? `Complete(Observe(${generated}.Wait(caller)))` : generated + ".Wait(caller).GetResult()";
+        const check = call => row.sequence ? `Checked(${call}, ${row.turns}, ${row.sum}L)` : call;
+        const pair = `        Pair("${row.name}", () => ${check(generated)}, () => ${check(row.hand)});`;
+        if (row.name !== "labelledBreak") return pair;
+        return pair + `\n        Pair("countedBreak", () => ${generated}, () => Hand.CountedBreak(${groups.operations.labelledBreak}));`;
     });
-    // The immediate-task group needs one dispatcher and a caller for the ordinary Job wait.
-    const body = rows.some(row => row.waits) ? `        Loop.Run(() => {
+    // The caller is live for the entire group, including genuine suspension.
+    const body = rows.some(row => row.waits) ? `        global::Tsonic.Runtime.Loop.Run(() => {
             var caller = new Execution<Unit, PlainItems<Unit>>();
+            var root = caller.Attach(System.Threading.Tasks.Task.FromResult(default(Unit)));
+            try {
 ${calls.join("\n")}
+            } finally { root.End(); }
         });` : calls.join("\n");
     return `using Tsonic.Generated;
+${rows.some(row => row.waits) ? "using Tsonic.Runtime;\n" : ""}using M0 = global::Tsonic.Generated.M0;
 namespace Cost;
 internal static partial class Measure
 {
@@ -40,13 +49,18 @@ ${body}
 for (const group of Object.keys(groups)) test("cost relative to handwritten C# for " + group, () => {
     const dir = join(import.meta.dirname, group);
     const cwd = mkdtempSync(join(tmpdir(), "csharp-cost-"));
-    const source = read(join(dir, "main.ts"));
+    const shared = join(host, "test/cost");
+    const source = read(join(shared, group + ".ts"));
     const rows = probes(group, source);
     const lines = source.split("\n");
     for (const row of rows) row.line = lines.push(row.definition);
     const entry = rows.some(row => row.waits) ? "async function main(): Task<void>" : "function main(): void";
     lines.push(`export ${entry} { ${rows.map(row => row.run).join(" ")} }`);
     mkdirSync(join(cwd, "src"));
+    if (group === "waits") {
+        copyFileSync(join(shared, "clock.ts"), join(cwd, "src/clock.ts"));
+        copyFileSync(join(dir, "clock.cs"), join(cwd, "src/clock.cs"));
+    }
     writeFileSync(join(cwd, "src/main.ts"), lines.join("\n") + "\n");
     writeFileSync(join(cwd, "tsonic.json"), JSON.stringify({ main: "src/main.ts", targets: ["csharp"] }));
     application(cwd);

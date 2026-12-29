@@ -1,12 +1,12 @@
 import { Nulls } from "./packages/attributes";
 import { Type } from "./packages/signatures";
-import { simple } from "./packages/identity";
+import { Spellings } from "./packages/identity";
 
 export function scalar(name: string): string {
-    const native: string[] = ["Void","Boolean","Char","SByte","Byte","Int16","UInt16","Int32","UInt32","Int64","UInt64",
-        "Half","Single","Double","IntPtr","UIntPtr","String","Object"];
-    const forms: string[] = ["void","boolean","uint16","int8","uint8","int16","uint16","int32","uint32","int64","uint64",
-        "float16","float32","float64","int64","uint64","string","Unknown"];
+    const native: string[] = ["Void","Boolean","Char","SByte","Byte","Int16","UInt16","Int32","UInt32","Int64","UInt64","Int128","UInt128",
+        "Half","Single","Double","IntPtr","UIntPtr","String"];
+    const forms: string[] = ["void","boolean","uint16","int8","uint8","int16","uint16","int32","uint32","int64","uint64","int128","uint128",
+        "float16","float32","float64","int64","uint64","string"];
     for (let i: uint32 = 0; i < native.count; i += 1) {
         if ("System." + native[i] === name) { return forms[i]; }
     }
@@ -28,18 +28,18 @@ export class Form {
     }
 }
 
-export function project(type: Type, output: boolean, nullable: uint32): Form {
+export function project(type: Type, output: boolean, nullable: uint32, names: Spellings): Form {
     let flags = new Nulls(nullable);
-    return annotated(type, output, flags, true);
+    return annotated(type, output, flags, true, names);
 }
 
-export function annotated(type: Type, output: boolean, flags: mut<Nulls>, returned: boolean): Form {
+export function annotated(type: Type, output: boolean, flags: mut<Nulls>, returned: boolean, names: Spellings): Form {
     if (type.name === "*") throw new Error("Unmanaged pointer signature");
     const basic = scalar(type.name);
     const skip = type.name === "System.Nullable\u00601" || type.value && type.args.count === 0 ||
-        !basic.isEmpty && basic !== "string" && basic !== "Unknown";
+        !basic.isEmpty && basic !== "string";
     const nullable: uint32 = skip ? 0 : flags.next();
-    let value = plain(type, output, flags);
+    let value = plain(type, output, flags, names);
     if (value.reference && (nullable === 2 || output && nullable !== 1)) { value.text += " | null"; }
     if (returned && type.reference && output && (value.reference || basic.isEmpty) && basic !== "string") {
         throw new Error("No stable origin for a returned reference");
@@ -47,18 +47,27 @@ export function annotated(type: Type, output: boolean, flags: mut<Nulls>, return
     return move(value);
 }
 
-function plain(type: Type, output: boolean, flags: mut<Nulls>): Form {
+// LLD 6 and 11 use one projection for call conversion and delivery.
+export function taskProjection(name: string): boolean {
+    return name === "System.Threading.Tasks.Task" || name === "System.Threading.Tasks.ValueTask" ||
+        name === "System.Threading.Tasks.Task\u00601" || name === "System.Threading.Tasks.ValueTask\u00601";
+}
+
+function plain(type: Type, output: boolean, flags: mut<Nulls>, names: Spellings): Form {
+    if (type.parameter) return new Form(type.name, "handle", true);
     const name = type.name;
     const basic = scalar(name);
     if (!basic.isEmpty) {
         if (basic === "string") { return new Form(basic, "text", true); }
-        if (basic === "Unknown") { return new Form(basic, "box", true); }
+        if (name === "System.IntPtr" || name === "System.UIntPtr" || name === "System.Char") {
+            return new Form(basic, name, false);
+        }
         return new Form(basic, "direct", false);
     }
     let args: string[] = [];
     let conversions: string[] = [];
     for (const arg of type.args) {
-        const part = annotated(arg, output, flags, false);
+        const part = annotated(arg, output, flags, false, names);
         args.add(part.text);
         conversions.add(part.conversion);
     }
@@ -72,8 +81,7 @@ function plain(type: Type, output: boolean, flags: mut<Nulls>): Form {
         const text = "Slice<" + args[0] + ">";
         return new Form(name === "System.Span\u00601" ? "mut<" + text + ">" : text, "span", false);
     }
-    if (name === "System.Threading.Tasks.Task" || name === "System.Threading.Tasks.ValueTask" ||
-        name === "System.Threading.Tasks.Task\u00601" || name === "System.Threading.Tasks.ValueTask\u00601") {
+    if (taskProjection(name)) {
         const result = args.count === 0 ? "void" : args[0];
         const task = "Task<" + result + ">";
         return new Form(output ? task : "owned<" + task + ">", "await(" + conversions.join(",") + ")", false);
@@ -87,5 +95,5 @@ function plain(type: Type, output: boolean, flags: mut<Nulls>): Form {
         return new Form("{ " + fields.join("; ") + " }", "tuple(" + conversions.join(",") + ")", false);
     }
     const suffix = args.count === 0 ? "" : "<" + args.join(", ") + ">";
-    return new Form(simple(name) + suffix, type.value ? "value" : "handle", !type.value);
+    return new Form(names.name(name) + suffix, type.value ? "value" : "handle", !type.value);
 }

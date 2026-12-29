@@ -2,7 +2,7 @@
 using System;
 using System.Threading.Tasks;
 
-namespace Tsonic.Generated;
+namespace Tsonic.Runtime;
 
 internal readonly struct Unit {}
 
@@ -59,7 +59,7 @@ internal abstract class Flow
 }
 
 internal class Execution<T, Policy> : Flow
-    where T : unmanaged where Policy : struct, ReleaseItem<T>
+    where T : struct where Policy : struct, ReleaseItem<T>
 {
     private Task<T> body = null!;
     internal override bool Ready => body.IsCompleted;

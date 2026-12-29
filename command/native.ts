@@ -1,22 +1,18 @@
+import { image } from "./images";
 import type { Selection } from "@program/targets/selection/selection";
-import { FieldChecks } from "./fields";
+import { projectCode, projectIssue } from "./setup";
 import { Id } from "@base/identity/id";
-import type { ClassLayout } from "@core/storage/layout";
-import type { TypeRow } from "@types/rows/type-rows";
 import type { ExternalKey } from "@core/storage/key";
-import type { Module } from "@program/rows/boundary";
 import type { Providers } from "./providers";
-import { isFile } from "@command/package/sources";
 import type { Output } from "@command/output/output";
-import type { Plan } from "@command/project/plan";
 import type { Program } from "@program/rows/program";
 import { siteOf } from "@program/targets/refusal";
 import { rowAt, rowCount } from "@platform/list";
 import type { Library } from "../libraries/describe";
 import { tupleFields } from "../libraries/forms";
 import type { Item, Link } from "../libraries/links";
-import { className } from "../src/layout/platform";
-import { qualified, sourceMember, supply, Supplier, type OutputNames } from "../src/selection/names";
+import { qualified } from "../src/layout/platform";
+import { Supplier, type OutputNames } from "../src/selection/names";
 import type { CSharpSelection } from "../src/selection/modules";
 
 function describe(row: Item, names: mut<OutputNames>, known: mut<Set<string>>): void {
@@ -25,6 +21,10 @@ function describe(row: Item, names: mut<OutputNames>, known: mut<Set<string>>): 
         return;
     }
     if (row.link.sites !== 0 || !known.add(row.id)) return;
+    names.suppliers.add(assemblySupplier(row, row.id));
+}
+
+export function assemblySupplier(row: Item, id: string): Supplier {
     const link: borrow<Link> = row.link;
     const property = link.access === "read" || link.access === "write";
     const array = link.result.startsWith("array:");
@@ -32,18 +32,24 @@ function describe(row: Item, names: mut<OutputNames>, known: mut<Set<string>>): 
     const member = property ? row.name : link.name;
     const name = create ? "" : qualified(member);
     const supported = name !== null && (array || create || link.method !== 0 || link.field !== 0);
-    let supplier = new Supplier(row.id, name ?? "", link.assembly, link.signature, supported);
+    let supplier = new Supplier(id, name ?? "", link.assembly, link.signature, supported);
+    supplier.raw = link.raw;
     supplier.instance = link.instance;
     supplier.exclusive = link.exclusive;
     if (link.result.startsWith("tuple(") && link.outputs.count === 0) supplier.tuple = tupleFields();
     supplier.owner = link.owner;
     supplier.omitted = link.defaults;
-    supplier.access = array ? link.result : create ? "constructor" : link.access;
+    supplier.access = link.access === "enum" ? "enum" : array ? link.result : create ? "constructor" : link.access;
+    supplier.resultForm = link.result;
+    if (link.instance) supplier.forms.add("");
     for (const output of link.outputs) supplier.outputs.add(output);
     for (let i: uint32 = 0; i < link.conversions.count; i += 1) {
-        if (link.conversions[i].startsWith("out:")) supplier.positions.add(i);
+        const form = link.conversions[i];
+        if (form.startsWith("out:")) supplier.positions.add(i);
+        else supplier.forms.add(form);
+        if (form.startsWith("params:")) supplier.expansion = form.split(":")[1];
     }
-    names.suppliers.add(move(supplier));
+    return move(supplier);
 }
 
 export function metadata(modules: Library[], names: mut<OutputNames>): void {
@@ -54,86 +60,42 @@ export function metadata(modules: Library[], names: mut<OutputNames>): void {
     }
 }
 
-export class NativeFiles {
-    readonly plan: borrow<Plan, plan>;
-    readonly selection: borrow<CSharpSelection, selection>;
-    constructor(plan: Plan, selection: CSharpSelection) {
-        this.plan = plan;
-        this.selection = selection;
-    }
-}
-
-class SourceFile implements ImplicitlyCopyable {
-    readonly owner: string;
-    readonly path: string;
-    readonly space: string;
-    constructor(owner: string, path: string, space: string) { this.owner = owner; this.path = path; this.space = space; }
-}
-
-function bindFile(plan: Plan, providers: mut<Providers>, module: Module, member: string, output: mut<Output>): SourceFile {
-    const path = plan.native(module.packageInstance, module.name);
-    if (path === null || !isFile(path)) throw new Error(`Missing native source ${path ?? module.name} for ${member}.`);
-    const space = module.packageInstance !== "project" ? providers.use(plan.folder, path, output) :
-        plan.entries.count === 0 ? "" : providers.root(plan.folder, path, output);
-    const stem = module.name.slice(module.name.start, module.name.findLast(".ts") ?? module.name.end);
-    const bound = providers.sources.bind(space, className(stem), path, member);
-    output.uses(path);
-    return new SourceFile("global::" + (space.isEmpty ? "" : space + ".") + bound.owner, path, space);
-}
-
-export function local(program: Program, files: NativeFiles, providers: mut<Providers>, names: mut<OutputNames>, output: mut<Output>): FieldChecks | null {
-    let checks = new FieldChecks();
-    const selected: borrow<Selection> = files.selection.selected;
-    const plan: borrow<Plan> = files.plan;
-    let known = new Set<string>();
+export function local(program: Program, selection: CSharpSelection, providers: mut<Providers>, names: mut<OutputNames>, output: mut<Output>): boolean {
+    const selected: borrow<Selection> = selection.selected;
+    let images = new Map<string, string>();
     let hasExternal = false;
+    let described = new Set<string>();
+    for (const supplier of names.suppliers) described.add(supplier.id);
     for (let i: uint32 = 0; i < rowCount(selected.demand); i += 1) {
         const need = rowAt(selected.demand, i);
         const key = need.subject;
         if (need.reason !== "External" || !is<Id<ExternalKey>>(key)) continue;
-        hasExternal = true;
         const row = program.external(key);
-        const owner = row.application.owner;
-        if (!row.rules.described && owner !== null) checks.named.add(owner.position);
-        if (row.rules.described || !known.add(row.rules.id)) continue;
+        if (row.rules.effects.runtime !== null) continue;
+        const foreign = row.rules.effects.foreign;
+        if (foreign !== null) {
+            try {
+                const instance = program.module(row.module).packageInstance;
+                const name = image(instance, foreign, images, output);
+                if (name === null) return false;
+                names.images.set(key.position, name);
+            } catch (error) {
+                const at = siteOf(program, need.origin);
+                output.refuseAt(at.instance, at.source, at.start, "CSHARP_LINK", error.message);
+                return false;
+            }
+            continue;
+        }
+        hasExternal = true;
+        if (row.rules.described || described.has(row.rules.id)) continue;
         const at = siteOf(program, need.origin);
-        try {
-            const module = program.module(row.module);
-            const member = sourceMember(program, row, row.name);
-            const bound = bindFile(plan, providers, module, member, output);
-            supply(names, row, bound.owner, bound.path, member);
-            checks.file(bound.path, bound.space, siteOf(program, row.origin));
-        } catch (error) {
-            output.refuseAt(at.instance, at.source, at.start, "CSHARP_LINK", error.message);
-            return null;
-        }
+        output.refuseAt(at.instance, at.source, at.start, "CSHARP_LINK",
+            `No native binding for ${row.name}. Import the declaring .cs file explicitly.`);
+        return false;
     }
-    // Selection includes signature types, their contents, and types used only by a body.
-    for (let i: uint32 = 0; i < rowCount(selected.demand); i += 1) {
-        const need = rowAt(selected.demand, i);
-        const type = need.subject;
-        if (need.reason !== "Type" || !is<Id<TypeRow>>(type)) continue;
-        const row: borrow<ClassLayout | null> = program.classLayout(type);
-        if (row === null) continue;
-        const external = row.form.external;
-        if (external === null || names.declarations.has(external)) continue;
-        checks.types.add(type);
-        const id = program.site(row.origin).module;
-        if (names.owners.has(id.position)) continue;
-        try {
-            const bound = bindFile(plan, providers, program.module(id), row.name, output);
-            checks.file(bound.path, bound.space, siteOf(program, row.origin));
-            names.owners.set(id.position, bound.owner);
-        } catch (error) {
-            const at = siteOf(program, row.origin);
-            output.refuseAt(at.instance, at.source, at.start, "CSHARP_LINK", error.message);
-            return null;
-        }
+    if (providers.parts.count > 1 || hasExternal) {
+        try { providers.dependencies(); }
+        catch (error) { output.refuse(projectCode(error.message), projectIssue(error.message)); return false; }
     }
-    if (providers.evaluations.count > 1 || hasExternal) {
-        try { providers.dependencies(output); }
-        catch (error) { output.refuse("CSHARP_LINK", error.message); return null; }
-    }
-    checks.include(providers.compile, plan.output, output);
-    return move(checks);
+    return true;
 }

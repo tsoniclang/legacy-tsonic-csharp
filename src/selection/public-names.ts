@@ -3,23 +3,28 @@ import type { Program } from "@program/rows/program";
 import { TypeNames } from "@program/types/public-names";
 import { siteOf } from "@program/targets/refusal";
 import type { TypeId } from "@types/rows/type-rows";
-import { className } from "../layout/platform.js";
-import { PublicType, type Publication } from "../tree/publication.js";
-import { identifier } from "./names.js";
+import { className, identifier } from "../layout/platform.js";
+import type { Transport } from "../tree/binding.js";
+import { PublicAlias, PublicRoot, PublicType, type Publication } from "../tree/publication.js";
 
 export function encoded(name: string): string {
     let parts: string[] = [];
-    for (const code of name) parts.add(`_${code}`);
+    for (const character of name) parts.add(`_${character.code}`);
     return parts.join("");
 }
 
-function spelling(name: string): string {
+export function memberName(name: string): string {
     if (!identifier(name) || name.startsWith("Encoded_")) return "Encoded" + encoded(name);
-    return className(name);
+    return name;
+}
+
+function spelling(name: string): string {
+    return className(memberName(name));
 }
 
 function moduleName(stem: string): string {
-    for (const first of stem) {
+    for (const character of stem) {
+        const first = character.code;
         if (first >= 97 && first <= 122) {
             const tail = stem.slice(stem.start.next() ?? stem.end, stem.end);
             return spelling((string.fromCode(first - 32) ?? "") + tail);
@@ -32,21 +37,33 @@ function moduleName(stem: string): string {
 export class Names {
     readonly shared: borrow<TypeNames, names>;
     private duplicates: Set<string>;
-    constructor(names: TypeNames) {
+    private sharedPaths: Set<string>;
+    private readonly space: string;
+    constructor(names: TypeNames, space: string) {
+        this.space = space;
         this.shared = names;
         this.duplicates = new Set<string>();
+        this.sharedPaths = new Set<string>();
     }
 
     qualify(this: mut<Names>, rows: Publication[]): boolean {
         let seen = new Map<string, string>();
+        let packages = new Map<string, string>();
         seen.set("Host", "runtime");
         for (const row of rows) {
-            const key = "module:" + row.module;
+            const source = packages.get(row.root.module);
+            if (source !== null && source !== row.root.instance) {
+                this.sharedPaths.add(row.root.module);
+                this.duplicates.add(row.owner);
+            }
+            packages.set(row.root.module, row.root.instance);
+            const key = "module:" + row.root.module;
             const first = seen.get(row.owner);
             if (first !== null && first !== key) this.duplicates.add(row.owner);
             seen.set(row.owner, key);
             if (row.method === row.owner) this.duplicates.add(row.owner);
             for (const type of row.types) {
+                if (type.name === "Dispose" && (type.category === "reference" || type.category === "owner")) this.duplicates.add(type.name);
                 const prior = seen.get(type.name);
                 if (prior !== null && prior !== type.code) this.duplicates.add(type.name);
                 seen.set(type.name, type.code);
@@ -55,11 +72,20 @@ export class Names {
         return this.duplicates.count !== 0;
     }
 
-    owner(module: string): string {
+    owner(root: PublicRoot): string {
+        const module = root.module;
         const path = module.split("/");
         const leaf = path[path.count - 1];
         const name = moduleName(leaf.slice(leaf.start, leaf.findLast(".ts") ?? leaf.end));
-        return this.duplicates.has(name) ? "Module" + encoded(module) : name;
+        if (!this.duplicates.has(name)) return name;
+        return "Module" + encoded(module) + (this.sharedPaths.has(module) ? "__" + encoded(root.instance) : "");
+    }
+
+    // Escapes belong to C# syntax. The assembly and manifest see the
+    // identifier itself, including when a keyword names a field or type.
+    expose(slot: mut<Transport>, name: string): void {
+        slot.spelling = className(name);
+        slot.native = "global::" + this.space + "." + slot.spelling;
     }
 
     describe(program: Program, id: TypeId, handle: boolean): PublicType {
@@ -70,9 +96,9 @@ export class Names {
         const raw = layout !== null ? layout.name : alias !== null ? alias.name : "Record_" + code;
         const origin = layout !== null ? layout.origin : alias !== null ? alias.origin : null;
         const at = origin === null ? null : siteOf(program, origin);
-        let name = spelling(raw);
+        let name = memberName(raw);
         if (this.duplicates.has(name)) name += (at === null ? "" : encoded(at.source)) + "_" + code;
-        let type = new PublicType(name, kind, code, this.shared.collided(id));
+        let type = new PublicType(name, this.space + "." + name, kind, code, this.shared.collided(id));
         if (at !== null) {
             type.source = at.source;
             type.instance = at.instance;
@@ -80,7 +106,10 @@ export class Names {
         }
         for (let i: uint32 = 0; i < program.aliases(); i += 1) {
             const row = program.alias(i);
-            if (row.type.same(id) && this.shared.selected(row.root) && row.name !== raw) type.aliases.add(row.name);
+            if (!row.type.same(id) || !this.shared.selected(row.root)) continue;
+            if (alias !== null && row.root.same(alias.root) && row.name === raw) continue;
+            const home = program.module(row.root);
+            type.aliases.add(new PublicAlias(new PublicRoot(home.packageInstance, home.name), row.name));
         }
         return move(type);
     }

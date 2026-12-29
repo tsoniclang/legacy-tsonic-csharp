@@ -1,24 +1,20 @@
-import { End, Storage, StorageEnd } from "../../tree/statement.js";
+import { Storage } from "../../tree/statement.js";
 import type { Routine } from "../../tree/routine.js";
 
-// Storage ends have no user hook. The same empty representation covers partial construction and a moved owner.
+// Only slots with a physical home in this scope can require a finally.
 export function openStorage(routine: mut<Routine>, scope: uint32): boolean {
-    for (const slot of routine.slots) {
-        if (slot.storage(scope)) {
-            routine.statements.add(new Storage());
-            return true;
-        }
-    }
-    return false;
-}
-
-export function closeStorage(routine: mut<Routine>, scope: uint32): void {
-    let ends = new StorageEnd();
+    let slots: uint32[] = [];
     let count = routine.slots.count;
     while (count !== 0) {
         count -= 1;
-        if (routine.slots[count].storage(scope)) ends.slots.add(count);
+        const home = routine.slots[count];
+        if (!routine.omitted.has(count) && home.storage(scope) && !home.type.plainCollection()) slots.add(count);
     }
-    routine.statements.add(move(ends));
-    routine.statements.add(new End());
+    if (slots.count === 0) return false;
+    const body = routine.child();
+    let storage = new Storage(body);
+    storage.slots = move(slots);
+    routine.add(move(storage));
+    routine.enter(body);
+    return true;
 }
